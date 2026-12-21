@@ -209,6 +209,64 @@ def get_theme_pools(date: str) -> dict | None:
             "prev": pull(ak.stock_zt_pool_previous_em)}
 
 
+def get_lhb_board(start: str, end: str) -> list[dict]:
+    """龙虎榜榜单（东方财富），start/end 格式 YYYYMMDD，一次取一段日期。同一只股票同一天
+    可能因多个上榜原因占多行（金额是当天合计、各行相同），这里合并成一行，原因用 | 连接。
+    取不到返回空列表（调用方当"榜单还没出/接口挂了"处理）。当天的榜单一般傍晚才发布。
+    """
+    try:
+        df = _retry(lambda: ak.stock_lhb_detail_em(start_date=start, end_date=end), tries=3, delay=2.0)
+    except Exception as e:  # noqa: BLE001
+        _record_error(e, f"get_lhb_board({start},{end})")
+        return []
+    if df is None or df.empty:
+        return []
+    rows = []
+    for (day, code), g in df.groupby([df["上榜日"].astype(str), "代码"]):
+        r = g.iloc[0]
+        def nz(v):
+            return None if pd.isna(v) else float(v)
+        rows.append({
+            "date": day, "code": code, "name": r["名称"],
+            "net_buy": nz(r["龙虎榜净买额"]), "buy_amt": nz(r["龙虎榜买入额"]), "sell_amt": nz(r["龙虎榜卖出额"]),
+            "net_ratio": nz(r["净买额占总成交比"]),
+            "reasons": "|".join(dict.fromkeys(g["上榜原因"].astype(str))),
+            "interp": None if pd.isna(r["解读"]) else str(r["解读"]),
+            "after1": nz(r["上榜后1日"]), "after2": nz(r["上榜后2日"]),
+            "after5": nz(r["上榜后5日"]), "after10": nz(r["上榜后10日"]),
+        })
+    return rows
+
+
+def get_lhb_seats(code: str, date: str, known_seats: list[str]) -> dict | None:
+    """某只股票某天龙虎榜的席位明细（买入前五 + 卖出前五，东财只公布这十个名额），汇总成：
+    机构专用席位数/净买额、沪深股通席位净买额、命中 known_seats 的席位数/净买额、前几大席位。
+    date 格式 YYYYMMDD。任何一次请求失败、或拿到的是空表（可能还没发布）都返回 None，
+    调用方下次再试。净额 = 该席位买入 - 卖出，仅覆盖进入买卖前五的席位，不是全部成交。
+    """
+    seats: dict = {}
+    try:
+        for flag in ("买入", "卖出"):
+            x = _retry(lambda: ak.stock_lhb_stock_detail_em(symbol=code, date=date, flag=flag), tries=2, delay=1.5)
+            if x is None or x.empty:
+                return None
+            for _, r in x.iterrows():
+                key = (str(r["交易营业部名称"]), float(r["买入金额"] or 0), float(r["卖出金额"] or 0))
+                seats[key] = None  # 同一席位会同时出现在买入和卖出前五里（以及多个上榜原因），去重
+    except Exception as e:  # noqa: BLE001
+        _record_error(e, f"get_lhb_seats({code},{date})")
+        return None
+    inst = [k for k in seats if k[0] == "机构专用"]
+    hk = [k for k in seats if "股通专用" in k[0]]
+    known = [k for k in seats if any(w in k[0] for w in known_seats)]
+    net = lambda ks: sum(k[1] - k[2] for k in ks)  # noqa: E731
+    import json
+    top = sorted(seats, key=lambda k: -(k[1] + k[2]))[:8]
+    return {"inst_n": len(inst), "inst_net": net(inst), "hk_net": net(hk),
+            "known_n": len(known), "known_net": net(known),
+            "seats_json": json.dumps([[k[0], k[1], k[2]] for k in top], ensure_ascii=False)}
+
+
 def get_index_context() -> dict:
     """上证指数/创业板指最近约60个交易日的日K（腾讯 fqkline 接口），按日期给出
     收盘、涨跌幅、20日均线：{"YYYY-MM-DD": {"sh_close", "sh_pct", "sh_ma20", "cyb_pct"}}。

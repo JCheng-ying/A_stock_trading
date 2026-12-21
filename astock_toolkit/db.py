@@ -101,6 +101,20 @@ CREATE TABLE IF NOT EXISTS sentiment_daily (   -- 每日全市场情绪原始数
     market_amount_yi REAL,    -- 沪深两市成交额(亿)，只有"当天实时跑"才取得到，回填的历史日为NULL
     fetched_at TEXT
 );
+CREATE TABLE IF NOT EXISTS lhb_daily (         -- 每日龙虎榜（全部上榜股票，不只涨停的），按日期累积
+    date TEXT, code TEXT, name TEXT,
+    net_buy REAL, buy_amt REAL, sell_amt REAL,  -- 龙虎榜净买额/买入额/卖出额（元）
+    net_ratio REAL,           -- 净买额占当日总成交额的比例(%)
+    reasons TEXT,             -- 上榜原因（同一天可能多条，用 | 连接）
+    interp TEXT,              -- 东财给的"解读"文字
+    after1 REAL, after2 REAL, after5 REAL, after10 REAL,  -- 上榜后1/2/5/10日涨幅(%)，随时间逐步补全
+    seats_fetched INTEGER DEFAULT 0,  -- 席位明细是否已取到（只对涨停股取）
+    inst_n INTEGER, inst_net REAL,    -- 机构专用席位数 / 净买额（元，仅统计买卖前五席位）
+    hk_net REAL,                      -- 沪深股通专用席位净买额（元）
+    known_n INTEGER, known_net REAL,  -- 命中 config.THEME_KNOWN_SEATS 的席位数 / 净买额
+    seats_json TEXT,                  -- 前几大席位 [[名称, 买入额, 卖出额], ...]
+    PRIMARY KEY (date, code)
+);
 """
 
 SCHEMA = WATCHLIST_CREATE_SQL + VOLUME_SURGE_CREATE_SQL + BOOK_VALUE_CACHE_CREATE_SQL + THEME_CREATE_SQL + """
@@ -492,3 +506,50 @@ def list_zb(dates):
         q = ",".join("?" * len(dates))
         return [dict(r) for r in conn.execute(
             f"SELECT * FROM zb_daily WHERE date IN ({q}) ORDER BY date, code", list(dates)).fetchall()]
+
+
+# ---------------------------------------------------------------------------
+# 龙虎榜（题材短线池用）：榜单本身每次整段刷新（上榜后N日涨幅会随时间补全），席位明细
+# 只取一次（seats_fetched=1 之后不再重取）。
+# ---------------------------------------------------------------------------
+_LHB_BOARD_COLS = ("date", "code", "name", "net_buy", "buy_amt", "sell_amt", "net_ratio",
+                   "reasons", "interp", "after1", "after2", "after5", "after10")
+
+
+def upsert_lhb_board(rows):
+    """榜单行 upsert：已有的行只更新榜单字段，不动席位明细那几列。"""
+    cols = ",".join(_LHB_BOARD_COLS)
+    vals = ",".join(":" + c for c in _LHB_BOARD_COLS)
+    upd = ",".join(f"{c}=excluded.{c}" for c in _LHB_BOARD_COLS if c not in ("date", "code"))
+    with get_conn() as conn:
+        conn.executemany(
+            f"INSERT INTO lhb_daily ({cols}) VALUES ({vals}) ON CONFLICT(date, code) DO UPDATE SET {upd}",
+            [{**{c: None for c in _LHB_BOARD_COLS}, **r} for r in rows])
+
+
+def list_lhb_seats_todo(pairs):
+    """pairs: [(date, code)]，返回其中在榜单里、但席位明细还没取到的。"""
+    if not pairs:
+        return []
+    with get_conn() as conn:
+        done = {(r["date"], r["code"]) for r in conn.execute(
+            "SELECT date, code FROM lhb_daily WHERE seats_fetched=1").fetchall()}
+        on_board = {(r["date"], r["code"]) for r in conn.execute("SELECT date, code FROM lhb_daily").fetchall()}
+    return [p for p in pairs if tuple(p) in on_board and tuple(p) not in done]
+
+
+def set_lhb_seats(date, code, f):
+    with get_conn() as conn:
+        conn.execute(
+            "UPDATE lhb_daily SET seats_fetched=1, inst_n=?, inst_net=?, hk_net=?, known_n=?, "
+            "known_net=?, seats_json=? WHERE date=? AND code=?",
+            (f["inst_n"], f["inst_net"], f["hk_net"], f["known_n"], f["known_net"], f["seats_json"], date, code))
+
+
+def list_lhb(dates):
+    if not dates:
+        return []
+    with get_conn() as conn:
+        q = ",".join("?" * len(dates))
+        return [dict(r) for r in conn.execute(
+            f"SELECT * FROM lhb_daily WHERE date IN ({q}) ORDER BY date, code", list(dates)).fetchall()]

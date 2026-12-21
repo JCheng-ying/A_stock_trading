@@ -15,6 +15,7 @@
     python scan_theme.py --days 30     # 回看更久的日历日（接口本身只给约两周，再长也没用）
     python scan_theme.py --force       # 回看窗口内的日子全部重取
     python scan_theme.py --no-history  # 不补涨停股的历史行情缓存（快速测试用）
+    python scan_theme.py --no-lhb      # 不取龙虎榜
 """
 
 from __future__ import annotations
@@ -26,7 +27,7 @@ import time
 from datetime import datetime, timedelta
 from zoneinfo import ZoneInfo
 
-from astock_toolkit import bottom_pattern_scanner as bps, concurrency, data_source as ds, db, theme_scanner as ts
+from astock_toolkit import bottom_pattern_scanner as bps, config, concurrency, data_source as ds, db, theme_scanner as ts
 
 try:
     sys.stdout.reconfigure(line_buffering=True)
@@ -34,9 +35,45 @@ except (AttributeError, ValueError):
     pass
 
 
-def _ensure_history(code: str) -> int:
-    """必须是模块顶层函数（多进程要 pickle）。把这只股票的历史行情补进 price_cache。"""
-    return len(bps._get_history_with_cache(code))
+def _ensure_history(item) -> int:
+    """必须是模块顶层函数（多进程要 pickle）。item=(代码, 截止日期YYYYMMDD)。把这只股票的
+    历史行情补进 price_cache——截止日期用最新交易日（北京时间），不用本机日期。"""
+    code, end_date = item
+    return len(bps._get_history_with_cache(code, end_date=end_date))
+
+
+def _fetch_seats_one(item):
+    date, code = item
+    seats = ds.get_lhb_seats(code, date.replace("-", ""), config.THEME_KNOWN_SEATS)
+    if seats is None:
+        return None
+    db.set_lhb_seats(date, code, seats)
+    return True
+
+
+def fetch_lhb():
+    """龙虎榜：整段日期的榜单一次取完（上榜后N日涨幅会随时间补全，所以每次都整段刷新），
+    再给"当天涨停、且上了榜"的股票取席位明细（买卖前五席位，只取一次）。
+    当天的榜单一般傍晚才发布，运行得太早取不到是正常的，下次运行会补上。
+    """
+    from concurrent.futures import ThreadPoolExecutor
+
+    sent_dates = [r["date"] for r in db.list_sentiment(30)]
+    board = ds.get_lhb_board(sent_dates[0].replace("-", ""), sent_dates[-1].replace("-", ""))
+    if not board:
+        print(f"[{datetime.now():%Y-%m-%d %H:%M:%S}] ⚠️ 龙虎榜榜单没取到（可能还没发布，或接口挂了），本次跳过。{ds.LAST_ERROR or ''}")
+        return
+    db.upsert_lhb_board(board)
+    have_days = sorted({r["date"] for r in board})
+    print(f"[{datetime.now():%Y-%m-%d %H:%M:%S}] 龙虎榜：{len(board)} 条上榜记录，覆盖 {len(have_days)} 个交易日"
+          + ("" if sent_dates[-1] in have_days else f"（最新交易日 {sent_dates[-1]} 的榜单还没发布）"))
+    zt_pairs = [(r["date"], r["code"]) for r in db.list_zt(sent_dates)]
+    todo = db.list_lhb_seats_todo(zt_pairs)
+    if todo:
+        print(f"    其中 {len(todo)} 只是当天涨停又上榜的，取席位明细...")
+        with ThreadPoolExecutor(max_workers=4) as ex:
+            ok = sum(1 for r in ex.map(_fetch_seats_one, todo) if r)
+        print(f"    席位明细取到 {ok}/{len(todo)}（没取到的下次运行自动补）。")
 
 
 def main():
@@ -44,6 +81,7 @@ def main():
     parser.add_argument("--days", type=int, default=16, help="往回看多少个日历日（默认16）")
     parser.add_argument("--force", action="store_true", help="回看窗口内的日子全部重新取")
     parser.add_argument("--no-history", action="store_true", help="不补涨停股的历史行情缓存")
+    parser.add_argument("--no-lhb", action="store_true", help="不取龙虎榜")
     parser.add_argument("--workers", type=int, default=8, help="补历史行情的并发进程数（默认8）")
     args = parser.parse_args()
 
@@ -97,7 +135,11 @@ def main():
         print(f"[{datetime.now():%Y-%m-%d %H:%M:%S}] 最新交易日 {latest_date} 涨停 {len(codes)} 只，"
               f"其中 {len(todo)} 只需要补历史行情缓存（K线弹窗要用）...")
         if todo:
-            concurrency.run_concurrent(todo, _ensure_history, max_workers=args.workers)
+            concurrency.run_concurrent([(c, latest_date.replace("-", "")) for c in todo], _ensure_history,
+                                   max_workers=args.workers)
+
+    if not args.no_lhb:
+        fetch_lhb()
 
     db.set_setting("last_theme_scan_at", datetime.now().strftime("%Y-%m-%d %H:%M:%S"))
     db.set_setting("last_theme_date", latest_date)

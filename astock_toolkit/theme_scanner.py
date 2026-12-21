@@ -14,6 +14,8 @@
 
 from __future__ import annotations
 
+import json
+
 import pandas as pd
 
 from . import config
@@ -221,15 +223,117 @@ def _liquidity_score(amount_yi: float | None) -> float:
     return 10.0 if amount_yi >= 5 else 8.0 if amount_yi >= 2 else 6.0 if amount_yi >= 1 else 4.0 if amount_yi >= 0.5 else 1.0
 
 
-def build_stock_view(zt_rows: list[dict], theme_view: list[dict], today: str) -> list[dict]:
+def _limit_pct(code: str) -> float:
+    return 19.5 if str(code).startswith(("300", "301", "688", "689")) else 9.5
+
+
+def stock_character_and_position(rows: list[dict], code: str, today: str,
+                                 today_close: float | None = None) -> dict | None:
+    """用本地 price_cache 的日K（升序）算"股性"和"位置"，截止到 today（含）。
+    少于60个交易日（次新股等）返回 None——样本太少，算出来没意义。
+
+    股性（过去250个交易日内，不含今天）：
+      n_limit_up   涨停次数（涨幅>=主板9.5%/创业科创19.5%，用收盘价自己算涨跌幅，不信缓存里那列）；
+      next_avg     涨停次日平均涨幅（次日收盘相对涨停日收盘）、next_up_rate 次日上涨占比、n_next 样本数；
+      promote_rate 涨停次日继续涨停的占比（连板能力）。
+    位置（截止今天）：
+      pos250       今天收盘价在过去250日收盘价里的分位(0~100，越低越是低位)；
+      gain10       近10个交易日累计涨幅(%)，含今天；
+      dev_ma20     今天收盘相对20日均线的偏离(%)；
+      from_high250 今天收盘距近250日最高价的跌幅(%，<=0)；
+      ma_bull      5/10/20日均线多头排列（MA5>MA10>MA20 且收盘>MA5）。
+    """
+    rows = [r for r in rows if r["date"] <= today and r.get("close")]
+    # 历史行情源偶尔比涨停池晚一天出当天的K线（东财连不上退到新浪时就会）。涨停池里的股票
+    # 收盘就在涨停价，所以当天的收盘价=最高价=涨停池里的最新价，可以直接补一根"当天"的K线，
+    # 不用等行情源。股性/位置只用到收盘价和最高价，开盘/最低/成交量用不到。
+    if rows and rows[-1]["date"] < today and today_close:
+        rows = rows + [{"date": today, "close": today_close, "high": today_close}]
+    if len(rows) < 60 or rows[-1]["date"] != today:
+        return None
+    win = rows[-251:]
+    closes = [r["close"] for r in win]
+    thr = _limit_pct(code)
+    pct = [None] + [(closes[i] / closes[i - 1] - 1) * 100 for i in range(1, len(closes))]
+    is_lu = [p is not None and p >= thr for p in pct]
+    past = range(1, len(win) - 1)                      # 不含今天；留出"次日"
+    lu_days = [i for i in past if is_lu[i]]
+    nexts = [pct[i + 1] for i in lu_days]
+    out = {
+        "n_limit_up": sum(1 for i in range(1, len(win) - 1) if is_lu[i]),
+        "n_next": len(nexts),
+        "next_avg": round(sum(nexts) / len(nexts), 2) if nexts else None,
+        "next_up_rate": round(sum(1 for x in nexts if x > 0) / len(nexts), 3) if nexts else None,
+        "promote_rate": round(sum(1 for i in lu_days if is_lu[i + 1]) / len(lu_days), 3) if lu_days else None,
+    }
+    c = closes[-1]
+    out["pos250"] = round(sum(1 for x in closes[:-1] if x < c) / max(1, len(closes) - 1) * 100, 1)
+    out["gain10"] = round((c / closes[-11] - 1) * 100, 2) if len(closes) >= 11 else None
+    ma = lambda n: sum(closes[-n:]) / n  # noqa: E731
+    out["dev_ma20"] = round((c / ma(20) - 1) * 100, 2)
+    out["from_high250"] = round((c / max(r["high"] or r["close"] for r in win) - 1) * 100, 2)
+    out["ma_bull"] = bool(ma(5) > ma(10) > ma(20) and c > ma(5))
+    return out
+
+
+def _character_score(ch: dict | None) -> float | None:
+    """股性分(0~10)：涨停活跃度 40% + 次日溢价 35% + 连板晋级率 25%。样本不足3次的子项按中性5分。"""
+    if ch is None:
+        return None
+    n = ch["n_limit_up"]
+    activity = 10.0 if n >= 8 else 8.0 if n >= 4 else 6.0 if n >= 2 else 4.0 if n == 1 else 2.0
+    enough = ch["n_next"] >= 3
+    na = ch["next_avg"]
+    premium = 5.0 if not enough else 10.0 if na >= 3 else 8.0 if na >= 1.5 else 6.0 if na >= 0 else 4.0 if na >= -2 else 2.0
+    pr = ch["promote_rate"]
+    promote = 5.0 if not enough else 10.0 if pr >= 0.35 else 8.0 if pr >= 0.2 else 6.0 if pr >= 0.1 else 4.0
+    return round(0.4 * activity + 0.35 * premium + 0.25 * promote, 1)
+
+
+def _position_score(ch: dict | None) -> float | None:
+    """位置分(0~10)：低位、短期没涨太多更优（资料里"低位首板成功率高、高位接力风险大"）；均线多头+1。"""
+    if ch is None:
+        return None
+    p = ch["pos250"]
+    pos = 10.0 if p <= 30 else 8.0 if p <= 60 else 5.0 if p <= 85 else 3.0
+    g = ch["gain10"]
+    gain = 5.0 if g is None else 10.0 if g <= 15 else 7.0 if g <= 30 else 4.0 if g <= 50 else 2.0
+    return min(10.0, 0.5 * pos + 0.5 * gain + (1.0 if ch["ma_bull"] else 0.0))
+
+
+def _lhb_score(lhb: dict | None, lhb_ready: bool) -> float | None:
+    """龙虎榜分(0~10)。榜单还没发布（lhb_ready=False）→ None，这一项不参与当天所有股票的计分；
+    发布了但这只没上榜 → 中性5分（上不上榜本身不说明方向）；上榜按净买额占比定基准，
+    机构净买/命中知名席位净买各+1，机构净卖-1。
+    """
+    if not lhb_ready:
+        return None
+    if lhb is None:
+        return 5.0
+    r = lhb.get("net_ratio")
+    base = 5.0 if r is None else 9.0 if r >= 10 else 7.0 if r >= 3 else 6.0 if r > 0 else 3.0 if r > -5 else 1.0
+    if (lhb.get("inst_net") or 0) > 0:
+        base += 1
+    elif (lhb.get("inst_net") or 0) < 0:
+        base -= 1
+    if (lhb.get("known_net") or 0) > 0:
+        base += 1
+    return max(0.0, min(10.0, base))
+
+
+def build_stock_view(zt_rows: list[dict], theme_view: list[dict], today: str,
+                     hist_of=None, lhb_rows: list[dict] | None = None, lhb_ready: bool = False) -> list[dict]:
     """今日涨停个股榜。每只给：题材及阶段、题材内身位、封单占流通市值%、各项子分和综合分。
-    综合分 = 各子分(0~10)按 config.THEME_SCORE_WEIGHTS 加权，换算成0~100；
-    这只是"初版"——还缺股性/位置/量比/龙虎榜/风险项（第二阶段），也没回测过，只用来排序参考。
+    综合分 = 各子分(0~10)按 config.THEME_SCORE_WEIGHTS 加权，换算成0~100；拿不到的子项
+    （没有历史行情→股性/位置，龙虎榜还没发布）不参与计分，剩下的权重重新归一。
+    hist_of(code)->日K行列表（用来算股性/位置）；lhb_rows 是 db.list_lhb 的结果。
+    还缺量比/风险项，也没回测过，只用来排序参考。
     """
     stage_of = {t["industry"]: t["stage"] for t in theme_view}
     count_of = {t["industry"]: t["zt_count"] for t in theme_view}
     today_rows = [r for r in zt_rows if r["date"] == today]
     w = config.THEME_SCORE_WEIGHTS
+    lhb_of = {r["code"]: r for r in (lhb_rows or []) if r["date"] == today}
 
     by_industry: dict[str, list[dict]] = {}
     for r in today_rows:
@@ -255,7 +359,12 @@ def build_stock_view(zt_rows: list[dict], theme_view: list[dict], today: str) ->
             "换手": _turnover_score(r.get("turnover_rate")),
             "流动性": _liquidity_score(amount_yi),
         }
-        score = sum(sub[k] * w[k] for k in w) / (sum(w.values()) * 10) * 100
+        ch = stock_character_and_position(hist_of(r["code"]), r["code"], today, r.get("price")) if hist_of else None
+        lhb = lhb_of.get(r["code"])
+        extra = {"股性": _character_score(ch), "位置": _position_score(ch), "龙虎榜": _lhb_score(lhb, lhb_ready)}
+        sub.update({k: v for k, v in extra.items() if v is not None})
+        used = {k: w[k] for k in sub if k in w}
+        score = sum(sub[k] * used[k] for k in used) / (sum(used.values()) * 10) * 100
         out.append({
             "code": r["code"], "name": r["name"], "industry": industry, "theme_stage": stage,
             "theme_zt_count": count_of.get(industry, len(by_industry[industry])),
@@ -264,6 +373,15 @@ def build_stock_view(zt_rows: list[dict], theme_view: list[dict], today: str) ->
             "turnover_rate": r["turnover_rate"], "amount_yi": round(amount_yi, 2) if amount_yi is not None else None,
             "float_cap_yi": round(r["float_cap"] / 1e8, 1) if r.get("float_cap") else None,
             "pct_chg": r["pct_chg"], "score": round(score, 1), "sub_scores": sub, "trigger_date": today,
+            "character": ch, "lhb_ready": lhb_ready,
+            "lhb": None if lhb is None else {
+                "net_buy_yi": round((lhb["net_buy"] or 0) / 1e8, 3), "net_ratio": lhb["net_ratio"],
+                "reasons": lhb["reasons"], "interp": lhb["interp"], "seats_fetched": bool(lhb["seats_fetched"]),
+                "inst_n": lhb["inst_n"], "inst_net_yi": None if lhb["inst_net"] is None else round(lhb["inst_net"] / 1e8, 3),
+                "hk_net_yi": None if lhb["hk_net"] is None else round(lhb["hk_net"] / 1e8, 3),
+                "known_n": lhb["known_n"], "known_net_yi": None if lhb["known_net"] is None else round(lhb["known_net"] / 1e8, 3),
+                "seats": json.loads(lhb["seats_json"]) if lhb["seats_json"] else [],
+            },
         })
     out.sort(key=lambda r: -r["score"])
     return out

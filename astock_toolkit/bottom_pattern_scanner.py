@@ -29,10 +29,13 @@ import pandas as pd
 from . import concurrency, config, data_source as ds, db, macd
 
 
-def _get_history_with_cache(code: str, days: int = config.HISTORY_FETCH_DAYS) -> pd.DataFrame:
-    """带本地缓存的历史行情获取：已缓存过的股票只增量拉取最新部分。"""
+def _get_history_with_cache(code: str, days: int = config.HISTORY_FETCH_DAYS,
+                            end_date: str | None = None) -> pd.DataFrame:
+    """带本地缓存的历史行情获取：已缓存过的股票只增量拉取最新部分。
+    end_date（YYYYMMDD）默认取本机今天；本机不在北京时间时（比如加州）如果要拿"北京时间
+    今天"的K线，需要显式传——否则会比北京时间晚一天、拿不到最新那根。"""
     last_cached = db.get_last_cached_date(code)
-    end_date = datetime.now().strftime("%Y%m%d")
+    end_date = end_date or datetime.now().strftime("%Y%m%d")
     cached_rows = db.get_cached_history(code) if last_cached else []
 
     if last_cached and len(cached_rows) >= days:

@@ -1130,8 +1130,27 @@ document.getElementById("download-pool2").addEventListener("click", () => {
   // 当日涨停个股榜
   document.getElementById("theme-stock-meta").textContent =
     "综合分（初版，0~100）= " + Object.entries(T.cfg.weights).map(([k, v]) => k + v).join(" / ") +
-    " 加权，各项子分 0~10；鼠标悬停在分数上看明细。还没有股性/位置/量比/龙虎榜/风险项（后续阶段加），权重未经回测，只用来排序参考。" +
-    "封单占比 = 封板资金 / 流通市值。点表头可排序，点一行看K线（弹窗里滚轮切换上/下一只）。";
+    " 加权，各项子分 0~10；鼠标悬停在分数上看明细；拿不到的子项（没有历史行情、龙虎榜没发布）不计入、权重重新归一。" +
+    "还没有量比/风险项（后续阶段加），权重未经回测，只用来排序参考，不是上涨概率。封单占比 = 封板资金 / 流通市值。" +
+    "股性 = 近250日（不含今天）涨停次数、涨停次日平均涨幅/上涨率、涨停次日继续涨停的比例（样本少时只是参考）；" +
+    "位置 = 收盘价在近一年的分位（越低越是低位）、近10日涨幅、偏离20日线、距一年高点、5/10/20日均线多头。" +
+    "龙虎榜 = 当天龙虎榜净买额，悬停看上榜原因和席位；机构净买只统计买卖前五席位里的“机构专用”；" +
+    (T.known_seats ? "" : "“知名席位”名单还是空的（config.THEME_KNOWN_SEATS 里自己填营业部关键词后才会出这一列）；") +
+    (T.lhb_ready ? "" : "最新交易日的龙虎榜还没发布（一般傍晚才出），所以这天的龙虎榜列显示“待发布”、也不计入综合分；") +
+    "点表头可排序，点一行看K线（弹窗里滚轮切换上/下一只）。";
+  const yiCell = (v, suffix) => { const sp = el("span", { class: v >= 0 ? "pct-pos" : "pct-neg" }); sp.textContent = (v >= 0 ? "+" : "") + v.toFixed(2) + "亿" + (suffix || ""); return sp; };
+  // 龙虎榜列：榜单还没发布 → "待发布"；发布了但没上榜 → "－"；上榜 → 净买额，悬停看原因/解读/席位。
+  function lhbNetCell(r) {
+    if (!r.lhb_ready) return "待发布";
+    if (!r.lhb) return "－";
+    const sp = yiCell(r.lhb.net_buy_yi);
+    const seatLines = (r.lhb.seats || []).map(([n, b, s]) => n + "　买" + (b / 1e4).toFixed(0) + "万 卖" + (s / 1e4).toFixed(0) + "万");
+    sp.title = ["上榜原因：" + r.lhb.reasons, r.lhb.interp ? "解读：" + r.lhb.interp : "",
+      r.lhb.net_ratio != null ? "净买额占当日成交：" + r.lhb.net_ratio.toFixed(2) + "%" : "",
+      r.lhb.hk_net_yi ? "沪深股通净买：" + r.lhb.hk_net_yi.toFixed(2) + "亿" : "",
+      seatLines.length ? "前几大席位（仅买卖前五）：\\n" + seatLines.join("\\n") : "席位明细还没取到"].filter(Boolean).join("\\n");
+    return sp;
+  }
   const themeStockColumns = [
     { key: "code", label: "代码" },
     { key: "name", label: "名称" },
@@ -1147,7 +1166,21 @@ document.getElementById("download-pool2").addEventListener("click", () => {
     { label: "换手率", render: r => r.turnover_rate == null ? "" : r.turnover_rate.toFixed(2) + "%", sort: r => r.turnover_rate },
     { label: "成交额", render: r => r.amount_yi == null ? "" : r.amount_yi.toFixed(2) + "亿", sort: r => r.amount_yi },
     { label: "流通市值", render: r => r.float_cap_yi == null ? "" : r.float_cap_yi.toFixed(1) + "亿", sort: r => r.float_cap_yi },
-  ];
+    // —— 股性（近250日，不含今天）——
+    { label: "近250日涨停", render: r => r.character ? String(r.character.n_limit_up) : "－", sort: r => r.character && r.character.n_limit_up },
+    { label: "涨停次日均涨", render: r => r.character && r.character.next_avg != null ? pctCell(r.character.next_avg) : "－", sort: r => r.character && r.character.next_avg },
+    { label: "次日上涨率", render: r => r.character && r.character.next_up_rate != null ? (r.character.next_up_rate * 100).toFixed(0) + "%（" + r.character.n_next + "次）" : "－", sort: r => r.character && r.character.next_up_rate },
+    { label: "连板晋级率", render: r => r.character && r.character.promote_rate != null ? (r.character.promote_rate * 100).toFixed(0) + "%" : "－", sort: r => r.character && r.character.promote_rate },
+    // —— 位置 ——
+    { label: "一年分位", render: r => r.character ? r.character.pos250.toFixed(0) + "%" : "－", sort: r => r.character && r.character.pos250 },
+    { label: "近10日涨幅", render: r => r.character && r.character.gain10 != null ? pctCell(r.character.gain10) : "－", sort: r => r.character && r.character.gain10 },
+    { label: "偏离20日线", render: r => r.character ? pctCell(r.character.dev_ma20) : "－", sort: r => r.character && r.character.dev_ma20 },
+    { label: "距一年高点", render: r => r.character ? pctCell(r.character.from_high250) : "－", sort: r => r.character && r.character.from_high250 },
+    { label: "均线多头", render: r => r.character ? (r.character.ma_bull ? "✅" : "－") : "－", sort: r => r.character && (r.character.ma_bull ? 1 : 0) },
+    // —— 龙虎榜 ——
+    { label: "龙虎榜净买", render: lhbNetCell, sort: r => r.lhb ? r.lhb.net_buy_yi : null },
+    { label: "机构净买", render: r => r.lhb && r.lhb.inst_n ? yiCell(r.lhb.inst_net_yi, "（" + r.lhb.inst_n + "席）") : (r.lhb && r.lhb.seats_fetched ? "－" : ""), sort: r => r.lhb && r.lhb.inst_net_yi },
+  ].concat(T.known_seats ? [{ label: "知名席位净买", render: r => r.lhb && r.lhb.known_n ? yiCell(r.lhb.known_net_yi, "（" + r.lhb.known_n + "席）") : (r.lhb && r.lhb.seats_fetched ? "－" : ""), sort: r => r.lhb && r.lhb.known_net_yi }] : []);
   renderTable(document.getElementById("theme-stock-table"), T.stocks, themeStockColumns, withChartClick);
 
   const csvCols = [
@@ -1159,6 +1192,18 @@ document.getElementById("download-pool2").addEventListener("click", () => {
     { label: "封单占比(%)", value: r => r.seal_ratio }, { label: "换手率(%)", value: r => r.turnover_rate },
     { label: "成交额(亿)", value: r => r.amount_yi }, { label: "流通市值(亿)", value: r => r.float_cap_yi },
     { label: "涨跌幅(%)", value: r => r.pct_chg }, { label: "交易日", value: r => r.trigger_date },
+    { label: "近250日涨停次数", value: r => r.character && r.character.n_limit_up },
+    { label: "涨停次日平均涨幅(%)", value: r => r.character && r.character.next_avg },
+    { label: "涨停次日上涨率", value: r => r.character && r.character.next_up_rate },
+    { label: "连板晋级率", value: r => r.character && r.character.promote_rate },
+    { label: "一年分位(%)", value: r => r.character && r.character.pos250 },
+    { label: "近10日涨幅(%)", value: r => r.character && r.character.gain10 },
+    { label: "偏离20日线(%)", value: r => r.character && r.character.dev_ma20 },
+    { label: "距一年高点(%)", value: r => r.character && r.character.from_high250 },
+    { label: "均线多头", value: r => r.character && (r.character.ma_bull ? "是" : "否") },
+    { label: "龙虎榜净买(亿)", value: r => r.lhb && r.lhb.net_buy_yi },
+    { label: "龙虎榜机构净买(亿)", value: r => r.lhb && r.lhb.inst_net_yi },
+    { label: "龙虎榜上榜原因", value: r => r.lhb && r.lhb.reasons },
   ];
   document.getElementById("download-pool3").addEventListener("click", () => {
     downloadCSV(T.stocks, csvCols, "astock_题材短线_" + T.latest_date + ".csv");
@@ -1269,12 +1314,17 @@ def build_theme_data() -> dict | None:
     dates = [r["date"] for r in sent_rows]
     zt_rows, zb_rows = db.list_zt(dates), db.list_zb(dates)
     themes = ts.build_theme_view(zt_rows, zb_rows, dates)
+    lhb_rows = db.list_lhb(dates)
+    lhb_ready = any(r["date"] == dates[-1] for r in lhb_rows)  # 最新交易日的榜单发布了没有
     return {
         "latest_date": dates[-1],
         "last_scan_at": db.get_setting("last_theme_scan_at") or "",
         "sentiment": ts.build_sentiment_view(sent_rows, zt_rows),
         "themes": themes,
-        "stocks": ts.build_stock_view(zt_rows, themes, dates[-1]),
+        "stocks": ts.build_stock_view(zt_rows, themes, dates[-1], hist_of=db.get_cached_history,
+                                      lhb_rows=lhb_rows, lhb_ready=lhb_ready),
+        "lhb_ready": lhb_ready,
+        "known_seats": bool(config.THEME_KNOWN_SEATS),
         "cfg": {"ferment_min": config.THEME_FERMENT_MIN, "climax_min": config.THEME_CLIMAX_MIN,
                 "diverge_break_rate": config.THEME_DIVERGE_BREAK_RATE,
                 "fade_lookback": config.THEME_FADE_LOOKBACK, "weights": config.THEME_SCORE_WEIGHTS},
