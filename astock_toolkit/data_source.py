@@ -176,6 +176,86 @@ def get_limit_up_pool(date: str) -> pd.DataFrame:
                                       "board_count", "industry"])
 
 
+def _in_theme_scope(df: pd.DataFrame) -> pd.DataFrame:
+    """第三个股票池的范围：沪深主板+创业板+科创板，排除北交所和ST（按名称判断）。"""
+    if df is None or df.empty:
+        return df
+    mask = df["代码"].astype(str).str.startswith(_UNIVERSE_PREFIXES) & ~df["名称"].astype(str).map(is_st)
+    # 接口偶尔会把同一只股票原样返回两行（实测 2026-12-16 涨停池里智度股份出现两次），按代码去重。
+    return df[mask].drop_duplicates(subset="代码").reset_index(drop=True)
+
+
+def get_theme_pools(date: str) -> dict | None:
+    """某交易日的"题材短线"原始数据：涨停池、炸板池、跌停池、昨日涨停池（东方财富，
+    都已排除ST/北交所）。date 格式 YYYYMMDD。
+
+    返回 {"zt": df, "zb": df|None, "dt": df|None, "prev": df|None}：
+      - 涨停池为空（非交易日 / 数据已过期回溯不到 / 接口挂了）→ 整体返回 None，调用方跳过这天；
+      - 其它三个池子单独取，取失败（超时等，实测跌停池偶尔会）是 None，取到但确实为空
+        是空 DataFrame——区别很重要：None=没拿到，不能当成"0只跌停"。
+    官方只能回溯最近大约两周的交易日，更早的日期返回空。
+    """
+    def pull(fn):
+        try:
+            return _in_theme_scope(_retry(lambda: fn(date=date), tries=3, delay=2.0))
+        except Exception as e:  # noqa: BLE001
+            _record_error(e, f"get_theme_pools({fn.__name__}, {date})")
+            return None
+
+    zt = pull(ak.stock_zt_pool_em)
+    if zt is None or zt.empty:
+        return None
+    return {"zt": zt, "zb": pull(ak.stock_zt_pool_zbgc_em), "dt": pull(ak.stock_zt_pool_dtgc_em),
+            "prev": pull(ak.stock_zt_pool_previous_em)}
+
+
+def get_index_context() -> dict:
+    """上证指数/创业板指最近约60个交易日的日K（腾讯 fqkline 接口），按日期给出
+    收盘、涨跌幅、20日均线：{"YYYY-MM-DD": {"sh_close", "sh_pct", "sh_ma20", "cyb_pct"}}。
+    取不到返回空 dict（情绪面板里指数这一项留空，不影响别的）。
+    """
+    def klines(symbol):
+        resp = _retry(lambda: requests.get(
+            f"https://web.ifzq.gtimg.cn/appstock/app/fqkline/get?param={symbol},day,,,70,qfq"))
+        node = resp.json()["data"][symbol]
+        return node.get("day") or node.get("qfqday") or []
+
+    out: dict = {}
+    try:
+        sh = klines("sh000001")
+        closes = [float(r[2]) for r in sh]
+        for i, r in enumerate(sh):
+            if i == 0:
+                continue
+            out[r[0]] = {"sh_close": closes[i], "sh_pct": round((closes[i] / closes[i - 1] - 1) * 100, 2),
+                         "sh_ma20": round(sum(closes[max(0, i - 19): i + 1]) / min(20, i + 1), 2)}
+        cyb = klines("sz399006")
+        cc = [float(r[2]) for r in cyb]
+        for i, r in enumerate(cyb):
+            if i > 0 and r[0] in out:
+                out[r[0]]["cyb_pct"] = round((cc[i] / cc[i - 1] - 1) * 100, 2)
+    except Exception as e:  # noqa: BLE001
+        _record_error(e, "get_index_context")
+    return out
+
+
+def get_market_amount_today() -> tuple[str, float] | None:
+    """沪深两市"当天"成交额（上证指数+深证成指，腾讯行情下标35里的"价/量/额"，单位元），
+    返回 (日期YYYY-MM-DD, 亿元)。只有实时的当天能取到，历史日期取不到。
+    """
+    try:
+        text = _retry(lambda: requests.get("https://qt.gtimg.cn/q=sh000001,sz399001")).content.decode("gbk", errors="ignore")
+        total, day = 0.0, None
+        for sym in ("sh000001", "sz399001"):
+            parts = text[text.index(f'v_{sym}="') + len(f'v_{sym}="'):].split("~")
+            total += float(parts[35].split("/")[2])
+            day = f"{parts[30][:4]}-{parts[30][4:6]}-{parts[30][6:8]}"
+        return day, round(total / 1e8, 1)
+    except Exception as e:  # noqa: BLE001
+        _record_error(e, "get_market_amount_today")
+        return None
+
+
 def get_recent_limit_up_candidates(trading_days: int = 7, max_calendar_days_back: int = 16) -> pd.DataFrame:
     """近 trading_days 个交易日涨停股池的并集（同一只股票在窗口内每涨停一次占一行）。
 

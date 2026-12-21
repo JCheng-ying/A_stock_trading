@@ -38,3 +38,10 @@ python check_book_value.py
 echo "==> [股票池二] 3/3 生成网页并推送"
 python generate_site.py
 commit_and_push "股票池二"
+
+echo "==> [股票池三] 1/2 采集题材短线数据（scan_theme.py：涨停/炸板/跌停池 + 情绪，很快；涨停池只能回溯约两周，所以每天都要跑，漏了超过两周的就补不回来了）"
+python scan_theme.py
+
+echo "==> [股票池三] 2/2 生成网页并推送"
+python generate_site.py
+commit_and_push "股票池三"

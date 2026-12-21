@@ -17,7 +17,7 @@ import json
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
 
-from astock_toolkit import config, data_source as ds, db
+from astock_toolkit import config, data_source as ds, db, theme_scanner as ts
 
 OUT_PATH = "index.html"
 
@@ -75,6 +75,13 @@ TEMPLATE = """<!doctype html>
   .badge.watching { background: #1f6feb33; color: var(--accent); }
   th.sortable { cursor: pointer; user-select: none; }
   th.sortable:hover { color: var(--accent, #58a6ff); }
+  .badge.stage-发酵 { background: #f8514933; color: var(--red); }
+  .badge.stage-高潮 { background: #d2992233; color: #d29922; }
+  .badge.stage-分歧 { background: #a371f733; color: #a371f7; }
+  .badge.stage-退潮 { background: #3fb95033; color: var(--green); }
+  .badge.stage-萌芽, .badge.stage-冰点, .badge.stage-混沌轮动, .badge.stage-主线上升 { background: #1f6feb33; color: var(--accent); }
+  .warn-row { display: flex; flex-wrap: wrap; gap: 8px; margin: -12px 0 18px; }
+  .warn-tag { background: #d2992222; color: #d29922; border: 1px solid #d2992255; border-radius: 6px; padding: 2px 10px; font-size: 12.5px; }
   .badge.buy_signal { background: #3fb95033; color: var(--green); }
   .badge.expired { background: #8b949e33; color: var(--dim); }
   select {
@@ -175,6 +182,23 @@ TEMPLATE = """<!doctype html>
   <div class="meta" id="vs-meta"></div>
   <button class="btn" id="download-pool2">📥 下载股票池二数据（CSV）</button>
   <div id="vs-table"></div>
+
+  <h1 style="margin-top:56px">🔥 股票池三：题材短线</h1>
+  <div class="meta" id="theme-meta"></div>
+  <button class="btn" id="download-pool3">📥 下载股票池三数据（CSV）</button>
+
+  <h2>🌡️ 市场情绪（闸门，不参与个股打分）</h2>
+  <div class="stat-row" id="theme-stats"></div>
+  <div class="warn-row" id="theme-warn"></div>
+  <div id="sentiment-table"></div>
+
+  <h2>🧭 题材热度（按所属行业汇总）</h2>
+  <div class="meta" id="theme-table-meta"></div>
+  <div id="theme-table"></div>
+
+  <h2>📈 今日涨停个股榜</h2>
+  <div class="meta" id="theme-stock-meta"></div>
+  <div id="theme-stock-table"></div>
 
   <footer>纯决策辅助，不构成投资建议，买卖操作请自行判断。数据来源 AKShare，每日更新。</footer>
 </div>
@@ -1027,6 +1051,119 @@ document.getElementById("download-pool2").addEventListener("click", () => {
   const d = (DATA.vs_last_scan_at || "").slice(0, 10) || "无日期";
   downloadCSV(DATA.volume_surge_signals, pool2CsvColumns, "astock_地量放量_" + d + ".csv");
 });
+
+// ---------------------------------------------------------------------------
+// 股票池三：题材短线。三块：情绪（闸门）→ 题材热度 → 当日涨停个股榜。
+// 阶段/警示/综合分都是 generate_site.py 按 config.THEME_* 现算好打包进来的。
+// ---------------------------------------------------------------------------
+(function renderThemePool() {
+  const T = DATA.theme;
+  if (!T || !T.sentiment || T.sentiment.length === 0) {
+    document.getElementById("theme-meta").textContent = "还没跑过这个股票池的采集（python scan_theme.py）。";
+    return;
+  }
+  const stageBadge = (stage) => { const b = el("span", { class: "badge stage-" + stage }); b.textContent = stage; return b; };
+  const fmtTime = (t) => t ? t.slice(0, 2) + ":" + t.slice(2, 4) + ":" + t.slice(4, 6) : "";
+  const pctOrBlank = (v) => v == null ? "" : pctCell(v);
+
+  document.getElementById("theme-meta").textContent =
+    "最新交易日：" + T.latest_date + "　·　最后采集：" + (T.last_scan_at || "无") +
+    "　·　涨停池只能回溯约两周，历史靠每天采集累积（目前共 " + T.sentiment.length + " 个交易日）。已排除ST和北交所，" +
+    "不套用前两个池子的净资产/市值营收筛选。所有阈值都是研报/经验转述的起点值，未经回测。";
+
+  // 情绪卡片 + 警示
+  const last = T.sentiment[T.sentiment.length - 1];
+  const stats = document.getElementById("theme-stats");
+  [
+    ["情绪阶段", null, last.stage],
+    ["涨停", last.zt_count + " 家"],
+    ["跌停", last.dt_count == null ? "－" : last.dt_count + " 家"],
+    ["炸板率", last.break_rate == null ? "－" : (last.break_rate * 100).toFixed(0) + "%"],
+    ["最高连板", last.max_board + " 板"],
+    ["昨日涨停今日均涨", last.prev_avg_pct == null ? "－" : (last.prev_avg_pct >= 0 ? "+" : "") + last.prev_avg_pct.toFixed(2) + "%"],
+    ["两市成交额", last.market_amount_yi == null ? "－" : (last.market_amount_yi / 10000).toFixed(2) + " 万亿"],
+  ].forEach(([label, value, stage]) => {
+    stats.appendChild(el("div", { class: "stat" }, [
+      el("div", { class: "label" }, [document.createTextNode(label)]),
+      stage ? el("div", { class: "value" }, [stageBadge(stage)]) : el("div", { class: "value" }, [document.createTextNode(value)]),
+    ]));
+  });
+  const warn = document.getElementById("theme-warn");
+  last.warnings.forEach(w => warn.appendChild(text("span", "⚠ " + w, { class: "warn-tag" })));
+  if (last.warnings.length === 0) warn.appendChild(text("span", "今日没有触发任何情绪警示。", { class: "meta" }));
+
+  // 最近交易日情绪表（新→旧）
+  renderTable(document.getElementById("sentiment-table"), T.sentiment.slice().reverse(), [
+    { key: "date", label: "日期" },
+    { label: "阶段", render: r => stageBadge(r.stage), sort: r => r.max_board },
+    { label: "涨停", key: "zt_count" },
+    { label: "跌停", render: r => r.dt_count == null ? "－" : r.dt_count, sort: r => r.dt_count },
+    { label: "炸板率", render: r => r.break_rate == null ? "－" : (r.break_rate * 100).toFixed(0) + "%", sort: r => r.break_rate },
+    { label: "最高连板", key: "max_board" },
+    { label: "昨日涨停今日均涨", render: r => pctOrBlank(r.prev_avg_pct), sort: r => r.prev_avg_pct },
+    { label: "昨日连板今日均涨", render: r => pctOrBlank(r.prev_lb_avg_pct), sort: r => r.prev_lb_avg_pct },
+    { label: "上证", render: r => pctOrBlank(r.sh_pct), sort: r => r.sh_pct },
+    { label: "创业板指", render: r => pctOrBlank(r.cyb_pct), sort: r => r.cyb_pct },
+    { label: "警示", render: r => r.warnings.length ? r.warnings.join("；") : "", cls: "note" },
+  ]);
+
+  // 题材热度
+  document.getElementById("theme-table-meta").textContent =
+    "阶段：萌芽（今日1~2家）→ 发酵（" + T.cfg.ferment_min + "~" + (T.cfg.climax_min - 1) + "家）→ 高潮（" + T.cfg.climax_min +
+    "家以上）；题材内炸板率超过 " + (T.cfg.diverge_break_rate * 100).toFixed(0) + "% 为分歧；近" + T.cfg.fade_lookback +
+    "日出现过规模、今天回落到发酵线以下或只剩峰值一半为退潮。行业口径是东财给每只股票标的行业（名称被接口截断到4个字），" +
+    "不是概念题材（概念留到后续阶段）。";
+  renderTable(document.getElementById("theme-table"), T.themes, [
+    { key: "industry", label: "行业" },
+    { label: "阶段", render: r => stageBadge(r.stage), sort: r => config_stage_order(r.stage) },
+    { label: "今日涨停", key: "zt_count" },
+    { label: "较昨日", render: r => r.delta == null ? "" : (r.delta > 0 ? "+" + r.delta : String(r.delta)), sort: r => r.delta },
+    { label: "近" + T.cfg.fade_lookback + "日涨停", render: r => r.history.join(" → "), sort: r => r.history.reduce((a, b) => a + b, 0) },
+    { label: "炸板", key: "zb_count" },
+    { label: "炸板率", render: r => r.break_rate == null ? "" : (r.break_rate * 100).toFixed(0) + "%", sort: r => r.break_rate },
+    { label: "最高连板", key: "max_board" },
+    { label: "涨停股成交额", render: r => r.amount_yi.toFixed(1) + "亿", sort: r => r.amount_yi },
+    { label: "题材龙头", key: "leader" },
+  ]);
+  function config_stage_order(stage) { return { "高潮": 5, "发酵": 4, "分歧": 3, "萌芽": 2, "退潮": 1 }[stage] || 0; }
+
+  // 当日涨停个股榜
+  document.getElementById("theme-stock-meta").textContent =
+    "综合分（初版，0~100）= " + Object.entries(T.cfg.weights).map(([k, v]) => k + v).join(" / ") +
+    " 加权，各项子分 0~10；鼠标悬停在分数上看明细。还没有股性/位置/量比/龙虎榜/风险项（后续阶段加），权重未经回测，只用来排序参考。" +
+    "封单占比 = 封板资金 / 流通市值。点表头可排序，点一行看K线（弹窗里滚轮切换上/下一只）。";
+  const themeStockColumns = [
+    { key: "code", label: "代码" },
+    { key: "name", label: "名称" },
+    { label: "综合分", render: r => { const sp = text("span", r.score.toFixed(1)); sp.title = Object.entries(r.sub_scores).map(([k, v]) => k + "：" + v).join("　"); return sp; }, sort: r => r.score },
+    { key: "industry", label: "行业" },
+    { label: "题材阶段", render: r => stageBadge(r.theme_stage), sort: r => config_stage_order(r.theme_stage) },
+    { label: "题材涨停数", key: "theme_zt_count" },
+    { label: "题材内身位", render: r => r.rank_in_theme === 1 ? "龙头" : "第" + r.rank_in_theme, sort: r => -r.rank_in_theme },
+    { label: "连板数", key: "board_count" },
+    { label: "首次封板", render: r => fmtTime(r.first_seal), sort: r => r.first_seal ? -Number(r.first_seal) : null },
+    { label: "炸板次数", key: "break_count" },
+    { label: "封单占比", render: r => r.seal_ratio == null ? "" : r.seal_ratio.toFixed(2) + "%", sort: r => r.seal_ratio },
+    { label: "换手率", render: r => r.turnover_rate == null ? "" : r.turnover_rate.toFixed(2) + "%", sort: r => r.turnover_rate },
+    { label: "成交额", render: r => r.amount_yi == null ? "" : r.amount_yi.toFixed(2) + "亿", sort: r => r.amount_yi },
+    { label: "流通市值", render: r => r.float_cap_yi == null ? "" : r.float_cap_yi.toFixed(1) + "亿", sort: r => r.float_cap_yi },
+  ];
+  renderTable(document.getElementById("theme-stock-table"), T.stocks, themeStockColumns, withChartClick);
+
+  const csvCols = [
+    { label: "代码", value: r => r.code }, { label: "名称", value: r => r.name },
+    { label: "综合分", value: r => r.score }, { label: "行业", value: r => r.industry },
+    { label: "题材阶段", value: r => r.theme_stage }, { label: "题材涨停数", value: r => r.theme_zt_count },
+    { label: "题材内身位", value: r => r.rank_in_theme }, { label: "连板数", value: r => r.board_count },
+    { label: "首次封板", value: r => fmtTime(r.first_seal) }, { label: "炸板次数", value: r => r.break_count },
+    { label: "封单占比(%)", value: r => r.seal_ratio }, { label: "换手率(%)", value: r => r.turnover_rate },
+    { label: "成交额(亿)", value: r => r.amount_yi }, { label: "流通市值(亿)", value: r => r.float_cap_yi },
+    { label: "涨跌幅(%)", value: r => r.pct_chg }, { label: "交易日", value: r => r.trigger_date },
+  ];
+  document.getElementById("download-pool3").addEventListener("click", () => {
+    downloadCSV(T.stocks, csvCols, "astock_题材短线_" + T.latest_date + ".csv");
+  });
+})();
 </script>
 </body>
 </html>
@@ -1122,6 +1259,28 @@ def enrich_buy_signals(signals: list[dict], scan_date: str = "") -> None:
             s["hot_rank_change"] = hot["change"]
 
 
+def build_theme_data() -> dict | None:
+    """第三个股票池"题材短线"的网页数据：情绪表、题材热度表、当日涨停个股榜。
+    原始数据来自 scan_theme.py 按日累积的表，阶段/警示/综合分在这里按 config 现算。
+    """
+    sent_rows = db.list_sentiment(30)
+    if not sent_rows:
+        return None
+    dates = [r["date"] for r in sent_rows]
+    zt_rows, zb_rows = db.list_zt(dates), db.list_zb(dates)
+    themes = ts.build_theme_view(zt_rows, zb_rows, dates)
+    return {
+        "latest_date": dates[-1],
+        "last_scan_at": db.get_setting("last_theme_scan_at") or "",
+        "sentiment": ts.build_sentiment_view(sent_rows, zt_rows),
+        "themes": themes,
+        "stocks": ts.build_stock_view(zt_rows, themes, dates[-1]),
+        "cfg": {"ferment_min": config.THEME_FERMENT_MIN, "climax_min": config.THEME_CLIMAX_MIN,
+                "diverge_break_rate": config.THEME_DIVERGE_BREAK_RATE,
+                "fade_lookback": config.THEME_FADE_LOOKBACK, "weights": config.THEME_SCORE_WEIGHTS},
+    }
+
+
 def build_data() -> dict:
     last_scan_at = db.get_setting("last_scan_at") or ""
     universe_count = db.get_setting("last_scan_universe_count") or ""
@@ -1130,7 +1289,10 @@ def build_data() -> dict:
     signals = db.list_watchlist()
     enrich_buy_signals(signals, last_scan_at[:10])
     volume_surge_signals = db.list_volume_surge()
+    theme = build_theme_data()
     codes = {r["code"] for r in signals} | {r["code"] for r in volume_surge_signals}
+    if theme:
+        codes |= {r["code"] for r in theme["stocks"]}
     return {
         "last_scan_at": last_scan_at,
         "universe_count": universe_count,
@@ -1141,6 +1303,7 @@ def build_data() -> dict:
         "vs_last_scan_at": db.get_setting("last_volume_surge_scan_at") or "",
         "vs_universe_count": db.get_setting("last_volume_surge_universe_count") or "",
         "volume_surge_signals": volume_surge_signals,
+        "theme": theme,
         "price_history": build_price_history(codes),
         "fundamentals": build_fundamentals(codes),
     }

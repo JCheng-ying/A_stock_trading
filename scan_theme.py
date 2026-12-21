@@ -1,0 +1,109 @@
+#!/usr/bin/env python3
+"""第三个股票池："题材短线"数据采集入口，跟 daily_scan.py / scan_volume_surge.py 完全独立。
+
+做的事：把东方财富的涨停池、炸板池、跌停池、昨日涨停池按交易日存进本地数据库（原始
+数据，阶段/警示/综合分都是 generate_site.py 生成网页时按 config.THEME_* 现算的），
+再给最新交易日涨停的股票补一份历史行情缓存（网页点开K线弹窗要用）。
+
+涨停池接口只能回溯最近大约两周的交易日，更早的日期返回空——所以历史只能靠每天跑一次
+慢慢累积；第一次跑会自动回填能回溯到的所有日子（最多回看 --days 个日历日）。
+已经存过且数据完整的日子默认跳过，只重取"最新交易日"（盘后数据才完整，重跑覆盖）和
+上次没取全的日子（比如跌停池当时超时了）。
+
+用法：
+    python scan_theme.py               # 日常：补齐缺失的日子 + 刷新最新交易日
+    python scan_theme.py --days 30     # 回看更久的日历日（接口本身只给约两周，再长也没用）
+    python scan_theme.py --force       # 回看窗口内的日子全部重取
+    python scan_theme.py --no-history  # 不补涨停股的历史行情缓存（快速测试用）
+"""
+
+from __future__ import annotations
+
+import argparse
+import atexit  # noqa: F401  (concurrency 模块里用)
+import sys
+import time
+from datetime import datetime, timedelta
+from zoneinfo import ZoneInfo
+
+from astock_toolkit import bottom_pattern_scanner as bps, concurrency, data_source as ds, db, theme_scanner as ts
+
+try:
+    sys.stdout.reconfigure(line_buffering=True)
+except (AttributeError, ValueError):
+    pass
+
+
+def _ensure_history(code: str) -> int:
+    """必须是模块顶层函数（多进程要 pickle）。把这只股票的历史行情补进 price_cache。"""
+    return len(bps._get_history_with_cache(code))
+
+
+def main():
+    parser = argparse.ArgumentParser(description="题材短线：涨停池/情绪数据采集")
+    parser.add_argument("--days", type=int, default=16, help="往回看多少个日历日（默认16）")
+    parser.add_argument("--force", action="store_true", help="回看窗口内的日子全部重新取")
+    parser.add_argument("--no-history", action="store_true", help="不补涨停股的历史行情缓存")
+    parser.add_argument("--workers", type=int, default=8, help="补历史行情的并发进程数（默认8）")
+    args = parser.parse_args()
+
+    db.init_db()
+    t0 = time.time()
+    # 按北京时间算"今天"：定时任务在加州早上6点跑，那时北京已经是当天晚上9点，当天盘后数据已出。
+    today = datetime.now(ZoneInfo("Asia/Shanghai")).date()
+    print(f"[{datetime.now():%Y-%m-%d %H:%M:%S}] 题材短线采集：北京时间今天 {today}，回看 {args.days} 个日历日。")
+
+    index_ctx = ds.get_index_context()
+    amount_today = ds.get_market_amount_today()
+    if not index_ctx:
+        print("    ⚠️ 指数数据没取到，情绪面板里的指数项会留空。")
+
+    latest_date = None
+    stored = 0
+    for back in range(args.days):
+        d = today - timedelta(days=back)
+        if d.weekday() >= 5:
+            continue
+        iso = d.isoformat()
+        is_latest = latest_date is None
+        existing = db.get_theme_day_status(iso)
+        if existing and existing["dt_count"] is not None and not args.force and not is_latest:
+            latest_date = latest_date or iso
+            continue
+        pools = ds.get_theme_pools(d.strftime("%Y%m%d"))
+        if pools is None:
+            # 周中的空结果 = 节假日 或 超出接口能回溯的范围，直接跳过
+            continue
+        if latest_date is None:
+            latest_date = iso
+        sent = ts.sentiment_from_pools(pools)
+        sent.update(index_ctx.get(iso, {}))
+        if amount_today and amount_today[0] == iso:
+            sent["market_amount_yi"] = amount_today[1]
+        db.save_theme_day(iso, ts.zt_rows_from_df(pools["zt"]),
+                          ts.zb_rows_from_df(pools["zb"]) if pools["zb"] is not None else [], sent)
+        stored += 1
+        miss = [n for n, k in (("炸板池", "zb"), ("跌停池", "dt"), ("昨日涨停池", "prev")) if pools[k] is None]
+        print(f"    {iso}: 涨停{sent['zt_count']} 炸板{sent['zb_count']} 跌停{sent['dt_count']}"
+              + (f"  ⚠️ {'/'.join(miss)}没取到（下次运行会补）" if miss else ""))
+
+    if latest_date is None:
+        print("❌ 回看窗口内一个有数据的交易日都没取到，请检查网络。最近内部错误：", ds.LAST_ERROR)
+        sys.exit(1)
+
+    if not args.no_history:
+        codes = [r["code"] for r in db.list_zt([latest_date])]
+        todo = [c for c in codes if (db.get_last_cached_date(c) or "") < latest_date]
+        print(f"[{datetime.now():%Y-%m-%d %H:%M:%S}] 最新交易日 {latest_date} 涨停 {len(codes)} 只，"
+              f"其中 {len(todo)} 只需要补历史行情缓存（K线弹窗要用）...")
+        if todo:
+            concurrency.run_concurrent(todo, _ensure_history, max_workers=args.workers)
+
+    db.set_setting("last_theme_scan_at", datetime.now().strftime("%Y-%m-%d %H:%M:%S"))
+    db.set_setting("last_theme_date", latest_date)
+    print(f"[{datetime.now():%Y-%m-%d %H:%M:%S}] 完成：本次写入 {stored} 个交易日，最新交易日 {latest_date}，"
+          f"用时 {time.time() - t0:.0f}s。记得跑 python generate_site.py 重新生成网页。")
+
+
+if __name__ == "__main__":
+    main()

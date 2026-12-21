@@ -68,7 +68,42 @@ CREATE TABLE IF NOT EXISTS book_value_cache (
 );
 """
 
-SCHEMA = WATCHLIST_CREATE_SQL + VOLUME_SURGE_CREATE_SQL + BOOK_VALUE_CACHE_CREATE_SQL + """
+
+THEME_CREATE_SQL = """
+CREATE TABLE IF NOT EXISTS zt_daily (          -- 每日涨停池（已排除ST/北交所），按日期累积
+    date TEXT, code TEXT, name TEXT, industry TEXT,
+    board_count INTEGER,      -- 连板数
+    first_seal TEXT,          -- 首次封板时间 HHMMSS
+    last_seal TEXT,
+    break_count INTEGER,      -- 炸板次数
+    seal_amount REAL,         -- 封板资金（元）
+    turnover_rate REAL, float_cap REAL, total_cap REAL,
+    amount REAL,              -- 成交额（元）
+    pct_chg REAL, price REAL,
+    PRIMARY KEY (date, code)
+);
+CREATE TABLE IF NOT EXISTS zb_daily (          -- 每日炸板池
+    date TEXT, code TEXT, name TEXT, industry TEXT,
+    break_count INTEGER, first_seal TEXT,
+    turnover_rate REAL, amount REAL, pct_chg REAL,
+    PRIMARY KEY (date, code)
+);
+CREATE TABLE IF NOT EXISTS sentiment_daily (   -- 每日全市场情绪原始数据（阶段/警示在生成网页时按config现算）
+    date TEXT PRIMARY KEY,
+    zt_count INTEGER, zb_count INTEGER,
+    dt_count INTEGER,         -- 跌停池接口偶尔超时，取不到时为NULL，下次运行会重取
+    prev_count INTEGER,       -- 昨日涨停股数量
+    prev_avg_pct REAL,        -- 昨日涨停股今日平均涨跌幅(%)
+    prev_up_ratio REAL,       -- 昨日涨停股今日上涨的占比
+    prev_lb_count INTEGER,    -- 其中昨日连板(>=2板)的数量
+    prev_lb_avg_pct REAL,     -- 昨日连板股今日平均涨跌幅(%)
+    sh_close REAL, sh_pct REAL, sh_ma20 REAL, cyb_pct REAL,
+    market_amount_yi REAL,    -- 沪深两市成交额(亿)，只有"当天实时跑"才取得到，回填的历史日为NULL
+    fetched_at TEXT
+);
+"""
+
+SCHEMA = WATCHLIST_CREATE_SQL + VOLUME_SURGE_CREATE_SQL + BOOK_VALUE_CACHE_CREATE_SQL + THEME_CREATE_SQL + """
 CREATE TABLE IF NOT EXISTS price_cache (
     code TEXT,
     date TEXT,
@@ -392,3 +427,68 @@ def set_setting(key, value):
             "ON CONFLICT(key) DO UPDATE SET value=excluded.value",
             (key, value),
         )
+
+
+# ---------------------------------------------------------------------------
+# 第三个股票池"题材短线"：涨停池/炸板池/情绪的按日累积（原始数据，派生指标网页生成时现算）
+# ---------------------------------------------------------------------------
+_ZT_COLS = ("date", "code", "name", "industry", "board_count", "first_seal", "last_seal",
+            "break_count", "seal_amount", "turnover_rate", "float_cap", "total_cap",
+            "amount", "pct_chg", "price")
+_ZB_COLS = ("date", "code", "name", "industry", "break_count", "first_seal",
+            "turnover_rate", "amount", "pct_chg")
+_SENT_COLS = ("date", "zt_count", "zb_count", "dt_count", "prev_count", "prev_avg_pct",
+              "prev_up_ratio", "prev_lb_count", "prev_lb_avg_pct", "sh_close", "sh_pct",
+              "sh_ma20", "cyb_pct", "market_amount_yi", "fetched_at")
+
+
+def save_theme_day(date, zt_rows, zb_rows, sentiment):
+    """整天覆盖写入（先删后插，重跑同一天不会留下旧数据）。date: YYYY-MM-DD。"""
+    with get_conn() as conn:
+        conn.execute("DELETE FROM zt_daily WHERE date=?", (date,))
+        conn.execute("DELETE FROM zb_daily WHERE date=?", (date,))
+        conn.executemany(
+            f"INSERT INTO zt_daily ({','.join(_ZT_COLS)}) VALUES ({','.join(':' + c for c in _ZT_COLS)})",
+            [{**{c: None for c in _ZT_COLS}, **r, "date": date} for r in zt_rows])
+        conn.executemany(
+            f"INSERT INTO zb_daily ({','.join(_ZB_COLS)}) VALUES ({','.join(':' + c for c in _ZB_COLS)})",
+            [{**{c: None for c in _ZB_COLS}, **r, "date": date} for r in zb_rows])
+        sent = {**{c: None for c in _SENT_COLS}, **sentiment, "date": date,
+                "fetched_at": datetime.now().strftime("%Y-%m-%d %H:%M:%S")}
+        conn.execute(
+            f"INSERT OR REPLACE INTO sentiment_daily ({','.join(_SENT_COLS)}) "
+            f"VALUES ({','.join(':' + c for c in _SENT_COLS)})", sent)
+
+
+def get_theme_day_status(date):
+    """返回某天 sentiment_daily 的 dt_count 状态：None=这天还没存过；否则返回该行 dict。"""
+    with get_conn() as conn:
+        row = conn.execute("SELECT * FROM sentiment_daily WHERE date=?", (date,)).fetchone()
+        return dict(row) if row else None
+
+
+def list_sentiment(limit=30):
+    """最近 limit 个交易日的情绪原始数据，按日期升序。"""
+    with get_conn() as conn:
+        rows = conn.execute(
+            "SELECT * FROM (SELECT * FROM sentiment_daily ORDER BY date DESC LIMIT ?) ORDER BY date ASC",
+            (limit,)).fetchall()
+        return [dict(r) for r in rows]
+
+
+def list_zt(dates):
+    if not dates:
+        return []
+    with get_conn() as conn:
+        q = ",".join("?" * len(dates))
+        return [dict(r) for r in conn.execute(
+            f"SELECT * FROM zt_daily WHERE date IN ({q}) ORDER BY date, code", list(dates)).fetchall()]
+
+
+def list_zb(dates):
+    if not dates:
+        return []
+    with get_conn() as conn:
+        q = ",".join("?" * len(dates))
+        return [dict(r) for r in conn.execute(
+            f"SELECT * FROM zb_daily WHERE date IN ({q}) ORDER BY date, code", list(dates)).fetchall()]
