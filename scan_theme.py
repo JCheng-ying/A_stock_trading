@@ -175,6 +175,14 @@ def main():
         sys.exit(1)
     latest_date = latest[0]
 
+    # 概念题材（涨停原因）：最新交易日每次都刷新，之前缺的日子补上
+    for d in sorted(set(db.list_theme_dates_without_reason()) | {latest_date}):
+        reasons = ds.get_limit_up_reasons(d.replace("-", ""))
+        if reasons is None:
+            print(f"    ⚠️ {d} 的涨停原因没取到（同花顺接口），这天暂时只能按行业看题材。")
+            continue
+        db.set_zt_reasons(d, reasons)
+
     if not args.no_history:
         codes = [r["code"] for r in db.list_zt([latest_date])]
         todo = [c for c in codes if (db.get_last_cached_date(c) or "") < latest_date]

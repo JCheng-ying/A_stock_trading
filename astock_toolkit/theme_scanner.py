@@ -183,6 +183,54 @@ def build_theme_view(zt_rows: list[dict], zb_rows: list[dict], dates: list[str])
 
 
 # ---------------------------------------------------------------------------
+# 三之二、概念题材：按"涨停原因"标签汇总
+# ---------------------------------------------------------------------------
+
+
+def split_tags(reason: str | None) -> list[str]:
+    """"AI智能硬件+端侧AI+股权激励" -> ["AI智能硬件", "端侧AI"]（公司事件类标签去掉）。"""
+    tags = [t.strip() for t in (reason or "").split("+")]
+    return list(dict.fromkeys(t for t in tags if t and not any(w in t for w in config.THEME_TAG_IGNORE)))
+
+
+def _leader_order(r: dict):
+    return (-(r["board_count"] or 0), r["first_seal"] or "999999")
+
+
+def build_concept_view(zt_rows: list[dict], dates: list[str]) -> list[dict]:
+    """一只股票有几个标签就算进几个题材。只用"取到了涨停原因"的交易日；今天没取到就返回空
+    （页面和个股分退回按行业）。同义标签不合并（"机器人""人形机器人"分开算）。
+    只返回今天至少 THEME_CONCEPT_MIN_STOCKS 只、或近期出现过规模的题材。
+    """
+    today = dates[-1]
+    with_reason = {r["date"] for r in zt_rows if r.get("reason")}
+    if today not in with_reason:
+        return []
+    window = [d for d in dates if d in with_reason][-config.THEME_FADE_LOOKBACK:]
+    members: dict[str, dict[str, list[dict]]] = {}
+    for r in zt_rows:
+        if r["date"] in window:
+            for t in split_tags(r.get("reason")):
+                members.setdefault(t, {}).setdefault(r["date"], []).append(r)
+    out = []
+    for tag, by_date in members.items():
+        counts = [len(by_date.get(d, [])) for d in window]
+        if counts[-1] < config.THEME_CONCEPT_MIN_STOCKS and max(counts) < config.THEME_FERMENT_MIN:
+            continue
+        todays = sorted(by_date.get(today, []), key=_leader_order)
+        out.append({
+            "tag": tag, "zt_count": counts[-1], "history": counts,
+            "delta": counts[-1] - counts[-2] if len(counts) >= 2 else None,
+            "max_board": max((r["board_count"] or 0 for r in todays), default=0),
+            "amount_yi": round(sum(r["amount"] or 0 for r in todays) / 1e8, 1),
+            "leader": f"{todays[0]['name']}({todays[0]['board_count']}板)" if todays else None,
+            "stage": classify_theme_stage(counts, None),   # 炸板池不带涨停原因，这里判不了"分歧"
+        })
+    out.sort(key=lambda r: (-r["zt_count"], -r["max_board"], -r["amount_yi"]))
+    return out
+
+
+# ---------------------------------------------------------------------------
 # 四、个股：身位 + 封板质量 + 初版综合分
 # ---------------------------------------------------------------------------
 
@@ -383,7 +431,8 @@ def risk_flags_from(announcements: list[tuple[str, str]], unlocks: list[tuple], 
 
 def build_stock_view(zt_rows: list[dict], theme_view: list[dict], today: str,
                      hist_of=None, lhb_rows: list[dict] | None = None, lhb_ready: bool = False,
-                     risk_of: dict | None = None, bvps_of: dict | None = None) -> list[dict]:
+                     risk_of: dict | None = None, bvps_of: dict | None = None,
+                     concept_view: list[dict] | None = None) -> list[dict]:
     """今日涨停个股榜。每只给：题材及阶段、题材内身位、封单占流通市值%、各项子分和综合分。
     综合分 = 各子分(0~10)按 config.THEME_SCORE_WEIGHTS 加权，换算成0~100；拿不到的子项
     （没有历史行情→股性/位置，龙虎榜还没发布）不参与计分，剩下的权重重新归一。
@@ -405,11 +454,28 @@ def build_stock_view(zt_rows: list[dict], theme_view: list[dict], today: str,
         for i, r in enumerate(rows, 1):
             rank_of[r["code"]] = i
 
+    # 主题材：这只股票的标签里今天涨停家数最多的那个（并列取同花顺排在前面的）；
+    # 家数不够 THEME_CONCEPT_MIN_STOCKS 就退回按行业。
+    concept = {t["tag"]: t for t in (concept_view or [])}
+    by_tag: dict[str, list[dict]] = {}
+    for r in today_rows:
+        for t in split_tags(r.get("reason")):
+            by_tag.setdefault(t, []).append(r)
+    for rows in by_tag.values():
+        rows.sort(key=_leader_order)
+
     out = []
     for r in today_rows:
         industry = r["industry"]
-        stage = stage_of.get(industry, "萌芽")
-        rank = rank_of[r["code"]]
+        tags = [t for t in split_tags(r.get("reason")) if t in concept
+                and concept[t]["zt_count"] >= config.THEME_CONCEPT_MIN_STOCKS]
+        if tags:
+            theme = max(tags, key=lambda t: concept[t]["zt_count"])
+            stage, theme_n = concept[theme]["stage"], concept[theme]["zt_count"]
+            rank = [x["code"] for x in by_tag[theme]].index(r["code"]) + 1
+        else:
+            theme, stage = industry + "（行业）", stage_of.get(industry, "萌芽")
+            theme_n, rank = count_of.get(industry, len(by_industry[industry])), rank_of[r["code"]]
         seal_ratio = (r["seal_amount"] / r["float_cap"] * 100) if r.get("seal_amount") is not None and r.get("float_cap") else None
         amount_yi = r["amount"] / 1e8 if r.get("amount") else None
         sub = {
@@ -444,7 +510,7 @@ def build_stock_view(zt_rows: list[dict], theme_view: list[dict], today: str,
         out.append({
             "base_score": round(base_score, 1), "penalty": penalty, "risks": flags,
             "code": r["code"], "name": r["name"], "industry": industry, "theme_stage": stage,
-            "theme_zt_count": count_of.get(industry, len(by_industry[industry])),
+            "theme": theme, "theme_zt_count": theme_n, "reason": r.get("reason"),
             "rank_in_theme": rank, "board_count": r["board_count"], "first_seal": r["first_seal"],
             "break_count": r["break_count"], "seal_ratio": round(seal_ratio, 2) if seal_ratio is not None else None,
             "turnover_rate": r["turnover_rate"], "amount_yi": round(amount_yi, 2) if amount_yi is not None else None,

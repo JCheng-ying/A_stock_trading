@@ -245,6 +245,30 @@ def get_vol_ratio_map_via_tencent(codes: list[str], date: str, batch_size: int =
     return result
 
 
+def get_limit_up_reasons(date: str) -> dict[str, str] | None:
+    """某交易日（YYYYMMDD）每只涨停股的"涨停原因" {code: "题材A+题材B"}，同花顺涨停池网页接口
+    （非公开接口，不保证稳定；原因是同花顺编辑归纳的）。取不到返回 None。
+    """
+    out: dict[str, str] = {}
+    try:
+        page = 1
+        while True:
+            data = _retry(lambda: requests.get(
+                "https://data.10jqka.com.cn/dataapi/limit_up/limit_up_pool",
+                params={"page": page, "limit": 200, "filter": "HS,GEM2STAR", "order_field": "330324",
+                        "order_type": 0, "date": date,
+                        "field": "199112,10,9001,330323,330324,330325,9002,133971,133970,1968584,3475914,9003,9004"},
+                headers={"User-Agent": "Mozilla/5.0"})).json()["data"]
+            out.update({x["code"]: x["reason_type"] for x in data["info"] if x.get("reason_type")})
+            if page >= data["page"]["count"]:
+                break
+            page += 1
+    except Exception as e:  # noqa: BLE001
+        _record_error(e, f"get_limit_up_reasons({date})")
+        return None
+    return out or None
+
+
 def get_announcements(code: str) -> list[tuple[str, str]] | None:
     """个股最近50条公告 [(公告日期YYYY-MM-DD, 标题)]，东方财富公告接口。取不到返回 None
     （跟"没有公告"的空列表区分开）。

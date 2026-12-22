@@ -192,7 +192,11 @@ TEMPLATE = """<!doctype html>
   <div class="warn-row" id="theme-warn"></div>
   <div id="sentiment-table"></div>
 
-  <h2>🧭 题材热度（按所属行业汇总）</h2>
+  <h2>🔥 概念题材热度（按涨停原因汇总）</h2>
+  <div class="meta" id="concept-table-meta"></div>
+  <div id="concept-table"></div>
+
+  <h2>🧭 行业热度（按所属行业汇总）</h2>
   <div class="meta" id="theme-table-meta"></div>
   <div id="theme-table"></div>
 
@@ -1107,7 +1111,23 @@ document.getElementById("download-pool2").addEventListener("click", () => {
     { label: "警示", render: r => r.warnings.length ? r.warnings.join("；") : "", cls: "note" },
   ]);
 
-  // 题材热度
+  // 概念题材热度
+  document.getElementById("concept-table-meta").textContent = T.concepts.length
+    ? "来自同花顺涨停池的“涨停原因”（编辑归纳的题材标签）；一只股票有几个标签就算进几个题材，回购/增持/业绩这类公司事件标签不算。" +
+      "同义标签不合并（如“机器人”和“人形机器人”分开）。阶段口径同下面的行业表，但炸板股没有原因标签，这张表判断不了“分歧”。"
+    : "最新交易日的涨停原因没取到，个股题材暂时按行业算。";
+  renderTable(document.getElementById("concept-table"), T.concepts, [
+    { key: "tag", label: "题材" },
+    { label: "阶段", render: r => stageBadge(r.stage), sort: r => config_stage_order(r.stage) },
+    { label: "今日涨停", key: "zt_count" },
+    { label: "较昨日", render: r => r.delta == null ? "" : (r.delta > 0 ? "+" + r.delta : String(r.delta)), sort: r => r.delta },
+    { label: "近" + T.cfg.fade_lookback + "日涨停", render: r => r.history.join(" → "), sort: r => r.history.reduce((a, b) => a + b, 0) },
+    { label: "最高连板", key: "max_board" },
+    { label: "涨停股成交额", render: r => r.amount_yi.toFixed(1) + "亿", sort: r => r.amount_yi },
+    { label: "题材龙头", key: "leader" },
+  ]);
+
+  // 行业热度
   document.getElementById("theme-table-meta").textContent =
     "阶段：萌芽（今日1~2家）→ 发酵（" + T.cfg.ferment_min + "~" + (T.cfg.climax_min - 1) + "家）→ 高潮（" + T.cfg.climax_min +
     "家以上）；题材内炸板率超过 " + (T.cfg.diverge_break_rate * 100).toFixed(0) + "% 为分歧；近" + T.cfg.fade_lookback +
@@ -1131,7 +1151,7 @@ document.getElementById("download-pool2").addEventListener("click", () => {
   document.getElementById("theme-stock-meta").textContent =
     "综合分（初版，0~100）= " + Object.entries(T.cfg.weights).map(([k, v]) => k + v).join(" / ") +
     " 加权，各项子分 0~10，再减去风险扣分；鼠标悬停在分数上看明细；拿不到的子项（没有历史行情、龙虎榜没发布）不计入、权重重新归一。" +
-    "量比 = 当天成交量 / 前5个交易日平均成交量。风险 = 近30天公告标题关键词（立案/退市风险/减持/监管函问询/严重异动/诉讼冻结）+ 未来30天解禁 + 每股净资产≤1元；按标题匹配会有误报漏报，悬停看标题、点开原文核对。权重未经回测，只用来排序参考，不是上涨概率。封单占比 = 封板资金 / 流通市值。" +
+    "量比 = 当天成交量 / 前5个交易日平均成交量。风险 = 近30天公告标题关键词（立案/退市风险/减持/监管函问询/严重异动/诉讼冻结）+ 未来30天解禁 + 每股净资产≤1元；按标题匹配会有误报漏报，悬停看标题、点开原文核对。权重未经回测，只用来排序参考，不是上涨概率。主题材 = 涨停原因里今天涨停家数最多的那个（不足2只时退回行业，名称后标“行业”），题材阶段/家数/身位都按它算。封单占比 = 封板资金 / 流通市值。" +
     "股性 = 近250日（不含今天）涨停次数、涨停次日平均涨幅/上涨率、涨停次日继续涨停的比例（样本少时只是参考）；" +
     "位置 = 收盘价在近一年的分位（越低越是低位）、近10日涨幅、偏离20日线、距一年高点、5/10/20日均线多头。" +
     "龙虎榜 = 当天龙虎榜净买额，悬停看上榜原因和席位；机构净买只统计买卖前五席位里的“机构专用”；" +
@@ -1166,6 +1186,7 @@ document.getElementById("download-pool2").addEventListener("click", () => {
     { label: "综合分", render: r => { const sp = text("span", r.score.toFixed(1)); sp.title = Object.entries(r.sub_scores).map(([k, v]) => k + "：" + v).join("　") + (r.penalty ? "　｜　加权分 " + r.base_score + " − 风险扣分 " + r.penalty : ""); return sp; }, sort: r => r.score },
     { label: "风险", render: riskCell, sort: r => r.risks == null ? null : r.penalty },
     { key: "industry", label: "行业" },
+    { key: "theme", label: "主题材" },
     { label: "题材阶段", render: r => stageBadge(r.theme_stage), sort: r => config_stage_order(r.theme_stage) },
     { label: "题材涨停数", key: "theme_zt_count" },
     { label: "题材内身位", render: r => r.rank_in_theme === 1 ? "龙头" : "第" + r.rank_in_theme, sort: r => -r.rank_in_theme },
@@ -1177,6 +1198,7 @@ document.getElementById("download-pool2").addEventListener("click", () => {
     { label: "量比", render: r => r.vol_ratio == null ? "－" : r.vol_ratio.toFixed(2), sort: r => r.vol_ratio },
     { label: "成交额", render: r => r.amount_yi == null ? "" : r.amount_yi.toFixed(2) + "亿", sort: r => r.amount_yi },
     { label: "流通市值", render: r => r.float_cap_yi == null ? "" : r.float_cap_yi.toFixed(1) + "亿", sort: r => r.float_cap_yi },
+    { label: "涨停原因", key: "reason" },
     // —— 股性（近250日，不含今天）——
     { label: "近250日涨停", render: r => r.character ? String(r.character.n_limit_up) : "－", sort: r => r.character && r.character.n_limit_up },
     { label: "涨停次日均涨", render: r => r.character && r.character.next_avg != null ? pctCell(r.character.next_avg) : "－", sort: r => r.character && r.character.next_avg },
@@ -1197,7 +1219,7 @@ document.getElementById("download-pool2").addEventListener("click", () => {
   const csvCols = [
     { label: "代码", value: r => r.code }, { label: "名称", value: r => r.name },
     { label: "综合分", value: r => r.score }, { label: "行业", value: r => r.industry },
-    { label: "题材阶段", value: r => r.theme_stage }, { label: "题材涨停数", value: r => r.theme_zt_count },
+    { label: "主题材", value: r => r.theme }, { label: "涨停原因", value: r => r.reason }, { label: "题材阶段", value: r => r.theme_stage }, { label: "题材涨停数", value: r => r.theme_zt_count },
     { label: "题材内身位", value: r => r.rank_in_theme }, { label: "连板数", value: r => r.board_count },
     { label: "首次封板", value: r => fmtTime(r.first_seal) }, { label: "炸板次数", value: r => r.break_count },
     { label: "封单占比(%)", value: r => r.seal_ratio }, { label: "换手率(%)", value: r => r.turnover_rate },
@@ -1327,6 +1349,7 @@ def build_theme_data() -> dict | None:
     dates = [r["date"] for r in sent_rows]
     zt_rows, zb_rows = db.list_zt(dates), db.list_zb(dates)
     themes = ts.build_theme_view(zt_rows, zb_rows, dates)
+    concepts = ts.build_concept_view(zt_rows, dates)
     lhb_rows = db.list_lhb(dates)
     lhb_ready = any(r["date"] == dates[-1] for r in lhb_rows)  # 最新交易日的榜单发布了没有
     bvps_of = {c: v["book_value_per_share"] for c, v in db.get_all_book_value_cache().items()}
@@ -1335,9 +1358,11 @@ def build_theme_data() -> dict | None:
         "last_scan_at": db.get_setting("last_theme_scan_at") or "",
         "sentiment": ts.build_sentiment_view(sent_rows, zt_rows),
         "themes": themes,
+        "concepts": concepts,
         "stocks": ts.build_stock_view(zt_rows, themes, dates[-1], hist_of=db.get_cached_history,
                                       lhb_rows=lhb_rows, lhb_ready=lhb_ready,
-                                      risk_of=db.get_theme_risk(dates[-1]), bvps_of=bvps_of),
+                                      risk_of=db.get_theme_risk(dates[-1]), bvps_of=bvps_of,
+                                      concept_view=concepts),
         "lhb_ready": lhb_ready,
         "known_seats": bool(config.THEME_KNOWN_SEATS),
         "cfg": {"ferment_min": config.THEME_FERMENT_MIN, "climax_min": config.THEME_CLIMAX_MIN,

@@ -81,6 +81,7 @@ CREATE TABLE IF NOT EXISTS zt_daily (          -- 每日涨停池（已排除ST/
     amount REAL,              -- 成交额（元）
     pct_chg REAL, price REAL,
     vol_ratio REAL,           -- 量比（腾讯行情，仅采集时正好是当天才有；历史行情够新时用不到它）
+    reason TEXT,              -- 同花顺给的"涨停原因"，"+"分隔的题材标签
     PRIMARY KEY (date, code)
 );
 CREATE TABLE IF NOT EXISTS zb_daily (          -- 每日炸板池
@@ -187,6 +188,8 @@ def _migrate(conn):
     zt_cols = {row[1] for row in conn.execute("PRAGMA table_info(zt_daily)")}
     if zt_cols and "vol_ratio" not in zt_cols:
         conn.execute("ALTER TABLE zt_daily ADD COLUMN vol_ratio REAL")
+    if zt_cols and "reason" not in zt_cols:
+        conn.execute("ALTER TABLE zt_daily ADD COLUMN reason TEXT")
 
     bvc_cols = {row[1] for row in conn.execute("PRAGMA table_info(book_value_cache)")}
     for col, coltype in (("h1_revenue", "REAL"), ("h1_revenue_period", "TEXT"), ("extra_json", "TEXT")):
@@ -458,7 +461,7 @@ def set_setting(key, value):
 # ---------------------------------------------------------------------------
 _ZT_COLS = ("date", "code", "name", "industry", "board_count", "first_seal", "last_seal",
             "break_count", "seal_amount", "turnover_rate", "float_cap", "total_cap",
-            "amount", "pct_chg", "price", "vol_ratio")
+            "amount", "pct_chg", "price", "vol_ratio", "reason")
 _ZB_COLS = ("date", "code", "name", "industry", "break_count", "first_seal",
             "turnover_rate", "amount", "pct_chg")
 _SENT_COLS = ("date", "zt_count", "zb_count", "dt_count", "prev_count", "prev_avg_pct",
@@ -475,8 +478,17 @@ def save_theme_day(date, zt_rows, zb_rows, sentiment):
         old = conn.execute("SELECT * FROM sentiment_daily WHERE date=?", (date,)).fetchone()
         if old:
             sentiment = {**sentiment, **{k: old[k] for k in old.keys() if sentiment.get(k) is None and k != "fetched_at"}}
+        # 东财接口偶尔会少返回几只（实测同一天86只，某两次只给了85、84只，再取又恢复）。采集只在
+        # 收盘后跑，当天名单是定了的，所以同一天重取"只增不减"：这次没返回、之前存过的照样保留。
+        got = {r["code"] for r in zt_rows}
+        kept = [dict(r) for r in conn.execute("SELECT * FROM zt_daily WHERE date=?", (date,)).fetchall()
+                if r["code"] not in got]
+        zt_rows = list(zt_rows) + kept
+        sentiment = {**sentiment, "zt_count": len(zt_rows)}
         old_vr = dict(conn.execute("SELECT code, vol_ratio FROM zt_daily WHERE date=?", (date,)).fetchall())
-        zt_rows = [{**r, "vol_ratio": r.get("vol_ratio") or old_vr.get(r["code"])} for r in zt_rows]
+        old_reason = dict(conn.execute("SELECT code, reason FROM zt_daily WHERE date=?", (date,)).fetchall())
+        zt_rows = [{**r, "vol_ratio": r.get("vol_ratio") or old_vr.get(r["code"]),
+                    "reason": r.get("reason") or old_reason.get(r["code"])} for r in zt_rows]
         conn.execute("DELETE FROM zt_daily WHERE date=?", (date,))
         if zb_rows is not None:
             conn.execute("DELETE FROM zb_daily WHERE date=?", (date,))
@@ -585,3 +597,16 @@ def get_theme_risk(date):
     with get_conn() as conn:
         return {r["code"]: r["flags_json"] for r in conn.execute(
             "SELECT code, flags_json FROM theme_risk WHERE date=?", (date,)).fetchall()}
+
+
+def set_zt_reasons(date, reasons: dict):
+    with get_conn() as conn:
+        conn.executemany("UPDATE zt_daily SET reason=? WHERE date=? AND code=?",
+                         [(v, date, c) for c, v in reasons.items()])
+
+
+def list_theme_dates_without_reason():
+    """还一条涨停原因都没有的交易日。"""
+    with get_conn() as conn:
+        return [r["date"] for r in conn.execute(
+            "SELECT date FROM zt_daily GROUP BY date HAVING COUNT(reason)=0 ORDER BY date").fetchall()]
