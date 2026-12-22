@@ -47,6 +47,7 @@ TEMPLATE = """<!doctype html>
   }
   .wrap { max-width: 1100px; margin: 0 auto; padding: 32px 20px 80px; }
   h1 { font-size: 26px; margin: 0 0 6px; }
+  h3 { font-size: 15px; margin: 24px 0 10px; }
   h2 { font-size: 18px; margin: 36px 0 12px; border-left: 4px solid var(--accent); padding-left: 10px; }
   .meta { color: var(--dim); font-size: 13px; margin-bottom: 24px; }
   .stat-row { display: flex; flex-wrap: wrap; gap: 12px; margin: 16px 0 28px; }
@@ -202,7 +203,22 @@ TEMPLATE = """<!doctype html>
 
   <h2>📈 今日涨停个股榜</h2>
   <div class="meta" id="theme-stock-meta"></div>
+  <div class="meta" id="theme-bt-note"></div>
   <div id="theme-stock-table"></div>
+
+  <h2>🧪 历史回测与权重校准</h2>
+  <div class="meta" id="bt-meta"></div>
+  <p id="bt-conclusion"></p>
+  <div class="stat-row" id="bt-stats"></div>
+  <h3>各因子有没有用（同一天内的排序能力）</h3>
+  <div class="meta" id="bt-factor-meta"></div>
+  <div id="bt-factor-table"></div>
+  <h3>权重方案对比（只看没参与定权重的检验段）</h3>
+  <div id="bt-weight-table"></div>
+  <h3>分组统计</h3>
+  <select id="bt-dim"></select>
+  <div id="bt-bucket-table"></div>
+  <div class="meta" id="bt-limits"></div>
 
   <footer>纯决策辅助，不构成投资建议，买卖操作请自行判断。数据来源 AKShare，每日更新。</footer>
 </div>
@@ -1151,7 +1167,7 @@ document.getElementById("download-pool2").addEventListener("click", () => {
   document.getElementById("theme-stock-meta").textContent =
     "综合分（初版，0~100）= " + Object.entries(T.cfg.weights).map(([k, v]) => k + v).join(" / ") +
     " 加权，各项子分 0~10，再减去风险扣分；鼠标悬停在分数上看明细；拿不到的子项（没有历史行情、龙虎榜没发布）不计入、权重重新归一。" +
-    "量比 = 当天成交量 / 前5个交易日平均成交量。风险 = 近30天公告标题关键词（立案/退市风险/减持/监管函问询/严重异动/诉讼冻结）+ 未来30天解禁 + 每股净资产≤1元；按标题匹配会有误报漏报，悬停看标题、点开原文核对。权重未经回测，只用来排序参考，不是上涨概率。主题材 = 涨停原因里今天涨停家数最多的那个（不足2只时退回行业，名称后标“行业”），题材阶段/家数/身位都按它算。封单占比 = 封板资金 / 流通市值。" +
+    "量比 = 当天成交量 / 前5个交易日平均成交量。风险 = 近30天公告标题关键词（立案/退市风险/减持/监管函问询/严重异动/诉讼冻结）+ 未来30天解禁 + 每股净资产≤1元；按标题匹配会有误报漏报，悬停看标题、点开原文核对。回测显示综合分挑不出赚钱的股票（见页面下方「历史回测与权重校准」），只能当信息汇总看，不是买入依据，也不是上涨概率。主题材 = 涨停原因里今天涨停家数最多的那个（不足2只时退回行业，名称后标“行业”），题材阶段/家数/身位都按它算。封单占比 = 封板资金 / 流通市值。" +
     "股性 = 近250日（不含今天）涨停次数、涨停次日平均涨幅/上涨率、涨停次日继续涨停的比例（样本少时只是参考）；" +
     "位置 = 收盘价在近一年的分位（越低越是低位）、近10日涨幅、偏离20日线、距一年高点、5/10/20日均线多头。" +
     "龙虎榜 = 当天龙虎榜净买额，悬停看上榜原因和席位；机构净买只统计买卖前五席位里的“机构专用”；" +
@@ -1243,6 +1259,96 @@ document.getElementById("download-pool2").addEventListener("click", () => {
   document.getElementById("download-pool3").addEventListener("click", () => {
     downloadCSV(T.stocks, csvCols, "astock_题材短线_" + T.latest_date + ".csv");
   });
+})();
+
+// ---------------------------------------------------------------------------
+// 历史回测：backtest_theme.py 算好的结论（backtest_result.json），这里只负责展示。
+// ---------------------------------------------------------------------------
+(function renderBacktest() {
+  const B = DATA.backtest;
+  if (!B) { document.getElementById("bt-meta").textContent = "还没跑过回测（python backtest_theme.py）。"; return; }
+  const sign = (v, d) => v == null ? "－" : (v >= 0 ? "+" : "") + v.toFixed(d == null ? 2 : d);
+  const pct = (v) => v == null ? "－" : pctCell(v);
+  const rate = (v) => v == null ? "－" : (v * 100).toFixed(0) + "%";
+  const o = B.overall, cal = B.calibration;
+  document.getElementById("bt-meta").textContent =
+    "样本：" + B.range[0] + " ~ " + B.range[1] + "（" + B.days + " 个交易日，" + B.samples + " 个涨停股样本）　·　生成于 " + B.generated_at +
+    "　·　收益口径：次日开盘价买入（开盘即涨停的算买不到，剔除），T+2 或 T+5 收盘卖出，扣 " + B.cost + "% 往返成本。" +
+    "下面都是历史频率，不是这次的上涨概率。";
+  const stats = document.getElementById("bt-stats");
+  [["次日能买到的比例", rate(o.fill_rate)],
+   ["T+2 平均收益", sign(o.mean2) + "%"], ["T+2 胜率", rate(o.win2)], ["T+2 盈亏比", o.pl2 == null ? "－" : o.pl2.toFixed(2)],
+   ["T+5 平均收益", sign(o.mean5) + "%"], ["T+5 胜率", rate(o.win5)],
+   ["次日收盘溢价（需已持有）", sign(o.next_close) + "%"]].forEach(([label, value]) => {
+    stats.appendChild(el("div", { class: "stat" }, [
+      el("div", { class: "label" }, [document.createTextNode(label)]),
+      el("div", { class: "value" }, [document.createTextNode(value)])]));
+  });
+
+  document.getElementById("bt-factor-meta").textContent =
+    "IC = 每个交易日里，因子分高低和之后 T+2 收益高低的秩相关，再对所有交易日取平均。0 = 完全没用；0.05 左右算有点用；" +
+    "负数 = 分越高反而越差。t 绝对值 ≥2 才比较不像是碰巧（同时看了多个因子，偶尔碰上一个也正常）。" +
+    "训练段 " + cal.train_range.join(" ~ ") + "，检验段 " + cal.test_range.join(" ~ ") + "。";
+  const cand = cal.candidates, ic = cand["按训练段IC"];
+  const curTest = cand["现行权重"].test;
+  document.getElementById("bt-conclusion").textContent =
+    "结论：这段时间里，涨停股次日开盘买入、T+2 卖出平均 " + sign(o.mean2) + "%（胜率 " + rate(o.win2) + "）。" +
+    "现行综合分在检验段里，分数最高的20%平均 " + sign(curTest.top.mean2) + "%，全部股票平均 " + sign(curTest.all.mean2) + "%" +
+    (curTest.top.mean2 <= 0 ? "——分数高的股票照样没赚到钱。" : "。") +
+    (cal.recommend_new ? "按训练段定的新权重在检验段有改善。" : "换权重也没有明显改善。");
+  document.getElementById("theme-bt-note").textContent =
+    "⚠️ 历史回测：综合分最高的20%，次日开盘买入、T+2 卖出平均 " + sign(curTest.top.mean2) + "%（检验段 " +
+    cal.test_range.join(" ~ ") + "）。分高不代表能赚钱，详见页面下方「历史回测与权重校准」。";
+  const factorRows = Object.entries(cal.factors).map(([name, f]) => {
+    const all = f.all;
+    const verdict = all.ic == null ? "样本不足"
+      : (all.t >= 2 && f.train.ic > 0 && f.test.ic > 0) ? (all.ic >= 0.03 ? "有点用" : "很弱")
+      : (all.t <= -2 && f.train.ic < 0 && f.test.ic < 0) ? (all.ic <= -0.03 ? "方向反了" : "很弱（反向）")
+      : "看不出作用";
+    return { name, cur: cand["现行权重"].weights[name] || 0, neu: ic ? ic.weights[name] || 0 : null, all, all5: f.all5, next: f.next, train: f.train, test: f.test, verdict };
+  });
+  const icText = (x) => x.ic == null ? "－" : sign(x.ic, 3) + "（t " + sign(x.t, 1) + "）";
+  renderTable(document.getElementById("bt-factor-table"), factorRows, [
+    { key: "name", label: "因子" },
+    { label: "结论", key: "verdict" },
+    { label: "全期IC", render: r => icText(r.all), sort: r => r.all.ic },
+    { label: "训练段IC", render: r => icText(r.train), sort: r => r.train.ic },
+    { label: "检验段IC", render: r => icText(r.test), sort: r => r.test.ic },
+    { label: "全期IC（T+5）", render: r => icText(r.all5), sort: r => r.all5.ic },
+    { label: "对次日收盘溢价的IC（已持有视角）", render: r => icText(r.next), sort: r => r.next.ic },
+    { label: "现行权重", key: "cur" },
+    { label: "按训练段IC算出的权重", render: r => r.neu == null ? "－" : String(r.neu), sort: r => r.neu },
+  ]);
+
+  const weightRows = Object.entries(cand).map(([name, c]) => ({ name, t: c.test }));
+  renderTable(document.getElementById("bt-weight-table"), weightRows, [
+    { key: "name", label: "方案" },
+    { label: "综合分IC", render: r => icText(r.t.ic2), sort: r => r.t.ic2.ic },
+    { label: "当天分数前20%：T+2均值", render: r => pct(r.t.top.mean2), sort: r => r.t.top.mean2 },
+    { label: "前20%胜率", render: r => rate(r.t.top.win2), sort: r => r.t.top.win2 },
+    { label: "后20%：T+2均值", render: r => pct(r.t.bottom.mean2), sort: r => r.t.bottom.mean2 },
+    { label: "全部：T+2均值", render: r => pct(r.t.all.mean2), sort: r => r.t.all.mean2 },
+    { label: "前20%：T+5均值", render: r => pct(r.t.top.mean5), sort: r => r.t.top.mean5 },
+  ]);
+
+  const dim = document.getElementById("bt-dim");
+  Object.keys(B.buckets).forEach(k => dim.appendChild(el("option", { value: k }, [document.createTextNode(k)])));
+  const showDim = () => renderTable(document.getElementById("bt-bucket-table"), B.buckets[dim.value], [
+    { key: "bucket", label: dim.value },
+    { label: "样本", key: "n" },
+    { label: "次日能买到", render: r => rate(r.fill_rate), sort: r => r.fill_rate },
+    { label: "次日收盘溢价", render: r => pct(r.next_close), sort: r => r.next_close },
+    { label: "T+2均值", render: r => pct(r.mean2), sort: r => r.mean2 },
+    { label: "T+2中位", render: r => pct(r.median2), sort: r => r.median2 },
+    { label: "T+2胜率", render: r => rate(r.win2), sort: r => r.win2 },
+    { label: "T+2盈亏比", render: r => r.pl2 == null ? "－" : r.pl2.toFixed(2), sort: r => r.pl2 },
+    { label: "T+2最差5%", render: r => pct(r.p5_2), sort: r => r.p5_2 },
+    { label: "T+5均值", render: r => pct(r.mean5), sort: r => r.mean5 },
+    { label: "T+5胜率", render: r => rate(r.win5), sort: r => r.win5 },
+  ]);
+  dim.addEventListener("change", showDim);
+  showDim();
+  document.getElementById("bt-limits").textContent = "这份回测做不到的：" + B.limitations.map((s, i) => (i + 1) + ". " + s).join(" ");
 })();
 </script>
 </body>
@@ -1371,6 +1477,15 @@ def build_theme_data() -> dict | None:
     }
 
 
+def load_backtest() -> dict | None:
+    """backtest_theme.py 的结论文件；没跑过或读不了就不展示。"""
+    try:
+        with open(config.BACKTEST_RESULT_PATH, encoding="utf-8") as f:
+            return json.load(f)
+    except (OSError, ValueError):
+        return None
+
+
 def build_data() -> dict:
     last_scan_at = db.get_setting("last_scan_at") or ""
     universe_count = db.get_setting("last_scan_universe_count") or ""
@@ -1394,6 +1509,7 @@ def build_data() -> dict:
         "vs_universe_count": db.get_setting("last_volume_surge_universe_count") or "",
         "volume_surge_signals": volume_surge_signals,
         "theme": theme,
+        "backtest": load_backtest(),
         "price_history": build_price_history(codes),
         "fundamentals": build_fundamentals(codes),
     }

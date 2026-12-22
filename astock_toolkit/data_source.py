@@ -245,28 +245,66 @@ def get_vol_ratio_map_via_tencent(codes: list[str], date: str, batch_size: int =
     return result
 
 
-def get_limit_up_reasons(date: str) -> dict[str, str] | None:
-    """某交易日（YYYYMMDD）每只涨停股的"涨停原因" {code: "题材A+题材B"}，同花顺涨停池网页接口
-    （非公开接口，不保证稳定；原因是同花顺编辑归纳的）。取不到返回 None。
+def get_ths_limit_up(date: str) -> list[dict] | None:
+    """同花顺涨停池某交易日（YYYYMMDD）的原始记录（沪深主板+创业板+科创板，含ST）。
+    非公开网页接口，历史大约只能回溯一年；超出范围/非交易日返回空列表，请求失败返回 None。
+    字段：code/name/reason_type/first_limit_up_time(时间戳)/open_num(炸板次数)/
+    order_amount(封单额)/currency_value(流通市值)/turnover_rate/change_rate/is_new 等。
     """
-    out: dict[str, str] = {}
+    out: list[dict] = []
     try:
         page = 1
         while True:
-            data = _retry(lambda: requests.get(
+            body = _retry(lambda: requests.get(
                 "https://data.10jqka.com.cn/dataapi/limit_up/limit_up_pool",
                 params={"page": page, "limit": 200, "filter": "HS,GEM2STAR", "order_field": "330324",
                         "order_type": 0, "date": date,
                         "field": "199112,10,9001,330323,330324,330325,9002,133971,133970,1968584,3475914,9003,9004"},
-                headers={"User-Agent": "Mozilla/5.0"})).json()["data"]
-            out.update({x["code"]: x["reason_type"] for x in data["info"] if x.get("reason_type")})
+                headers={"User-Agent": "Mozilla/5.0"}), tries=3).json()
+            if body.get("status_code") != 0:
+                return []
+            data = body["data"]
+            out.extend(data["info"])
             if page >= data["page"]["count"]:
-                break
+                return out
             page += 1
     except Exception as e:  # noqa: BLE001
-        _record_error(e, f"get_limit_up_reasons({date})")
+        _record_error(e, f"get_ths_limit_up({date})")
         return None
-    return out or None
+
+
+def get_limit_up_reasons(date: str) -> dict[str, str] | None:
+    """某交易日（YYYYMMDD）每只涨停股的"涨停原因" {code: "题材A+题材B"}（同花顺编辑归纳）。
+    取不到返回 None。
+    """
+    rows = get_ths_limit_up(date)
+    return {x["code"]: x["reason_type"] for x in (rows or []) if x.get("reason_type")} or None
+
+
+def get_qfq_daily(code: str, start_date: str, end_date: str) -> list[tuple] | None:
+    """前复权日K [(date, open, close, high, low, volume)]，给回测用：东财优先，新浪兜底。
+    跟 get_daily_history 的区别是新浪兜底也要前复权（不复权的话除权日会出现假暴跌）。
+    新浪那条路内部用 V8，只能在多进程里并发，不能用线程。取不到返回 None。
+    """
+    try:
+        df = ak.stock_zh_a_hist(symbol=code, period="daily", start_date=start_date, end_date=end_date,
+                                adjust="qfq", timeout=10)
+        cols = ["日期", "开盘", "收盘", "最高", "最低", "成交量"]
+        if df is None or df.empty:
+            raise ValueError("empty result")
+    except Exception as e:  # noqa: BLE001
+        _record_error(e, f"get_qfq_daily(em,{code})")
+        try:
+            df = ak.stock_zh_a_daily(symbol=to_market_prefixed_symbol(code), start_date=start_date,
+                                     end_date=end_date, adjust="qfq")
+            cols = ["date", "open", "close", "high", "low", "volume"]
+            if df is None or df.empty:
+                raise ValueError("empty result")
+        except Exception as e2:  # noqa: BLE001
+            _record_error(e2, f"get_qfq_daily(sina,{code})")
+            return None
+    return [(str(r[0]), float(r[1]), float(r[2]), float(r[3]), float(r[4]), float(r[5]))
+            for r in df[cols].itertuples(index=False, name=None)]
 
 
 def get_announcements(code: str) -> list[tuple[str, str]] | None:

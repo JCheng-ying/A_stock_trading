@@ -152,7 +152,7 @@ THEME_TAG_IGNORE = ["回购", "增持", "股权激励", "业绩", "季报", "年
                     "摘帽", "分红", "送转", "股份转让", "减持"]
 THEME_CONCEPT_MIN_STOCKS = 2       # 个股的主题材当天至少这么多只涨停才按概念题材算分，否则退回按行业
 
-# 个股综合分（初版，只含5项能直接拿到的数据，权重是起点值、没有经过回测）
+# 个股综合分（初版，只含5项能直接拿到的数据，权重是起点值；回测结论见 backtest_theme.py）
 THEME_SCORE_WEIGHTS = {"题材": 20, "身位": 15, "封板质量": 15, "换手": 15, "流动性": 10,
                        "股性": 15, "位置": 10, "龙虎榜": 10, "量比": 10}
 # 风险项扣分：从综合分(0~100)里直接扣，合计最多扣 THEME_RISK_PENALTY_CAP 分。风险项是按公告
@@ -164,6 +164,13 @@ THEME_RISK_LOOKBACK_DAYS = 30      # 公告回看天数（自然日）
 THEME_UNLOCK_AHEAD_DAYS = 30       # 解禁向后看天数（自然日）
 THEME_UNLOCK_MIN_RATIO = 0.01      # 解禁市值占流通市值 >= 此比例才算风险
 THEME_UNLOCK_BIG_RATIO = 0.05      # >= 此比例算"大额解禁"
+
+# 历史回测（backtest_theme.py）
+BACKTEST_DB_PATH = "data/backtest.sqlite3"   # 回测用的历史数据缓存（不进git，删了会重新抓）
+BACKTEST_RESULT_PATH = "backtest_result.json"  # 回测结论（进git，generate_site.py 读它展示在网页上）
+BACKTEST_COST_PCT = 0.3            # 一买一卖的总成本(%)：佣金约0.05 + 印花税0.05 + 滑点约0.2
+BACKTEST_TRAIN_FRACTION = 0.7      # 前70%交易日用来定权重，后30%只用来检验
+BACKTEST_EMBARGO_DAYS = 10         # 训练段和检验段之间空出这么多交易日，避免持有期重叠串味
 
 # 龙虎榜里要重点标出的"知名游资/席位"营业部名称关键词（子串匹配）。这份名单要靠你自己
 # 维护：我没法可靠地核实哪个营业部对应哪路游资，宁可留空也不乱填。留空时只统计"机构专用"
