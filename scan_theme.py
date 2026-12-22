@@ -17,6 +17,7 @@
     python scan_theme.py --no-history  # 不补涨停股的历史行情缓存（快速测试用）
     python scan_theme.py --no-lhb      # 不取龙虎榜
     python scan_theme.py --no-risk     # 不查风险项
+    python scan_theme.py --no-long     # 不抓大周期（月/季/年线）数据
 """
 
 from __future__ import annotations
@@ -29,7 +30,8 @@ from datetime import datetime, timedelta
 from zoneinfo import ZoneInfo
 
 import check_book_value
-from astock_toolkit import bottom_pattern_scanner as bps, config, concurrency, data_source as ds, db, theme_scanner as ts
+from astock_toolkit import bottom_pattern_scanner as bps, config, concurrency, data_source as ds, db
+from astock_toolkit import long_cycle as lc, theme_scanner as ts
 
 try:
     sys.stdout.reconfigure(line_buffering=True)
@@ -118,6 +120,7 @@ def main():
     parser.add_argument("--no-history", action="store_true", help="不补涨停股的历史行情缓存")
     parser.add_argument("--no-lhb", action="store_true", help="不取龙虎榜")
     parser.add_argument("--no-risk", action="store_true", help="不查风险项（公告/解禁/净资产）")
+    parser.add_argument("--no-long", action="store_true", help="不抓大周期（月/季/年线）数据")
     parser.add_argument("--workers", type=int, default=8, help="补历史行情的并发进程数（默认8）")
     args = parser.parse_args()
 
@@ -191,6 +194,11 @@ def main():
         if todo:
             concurrency.run_concurrent([(c, latest_date.replace("-", "")) for c in todo], _ensure_history,
                                    max_workers=args.workers)
+
+    if not args.no_long:
+        codes = [r["code"] for r in db.list_zt([latest_date])]
+        failed = lc.refresh(codes, 20, workers=min(6, args.workers))
+        print(f"[{datetime.now():%Y-%m-%d %H:%M:%S}] 大周期月线：{len(codes) - failed}/{len(codes)} 只可用。")
 
     if not args.no_lhb:
         fetch_lhb()

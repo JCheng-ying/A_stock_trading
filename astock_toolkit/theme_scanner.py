@@ -18,7 +18,7 @@ import json
 
 import pandas as pd
 
-from . import config
+from . import config, long_cycle
 
 # ---------------------------------------------------------------------------
 # 一、原始数据 -> 落库用的行
@@ -432,11 +432,12 @@ def risk_flags_from(announcements: list[tuple[str, str]], unlocks: list[tuple], 
 def build_stock_view(zt_rows: list[dict], theme_view: list[dict], today: str,
                      hist_of=None, lhb_rows: list[dict] | None = None, lhb_ready: bool = False,
                      risk_of: dict | None = None, bvps_of: dict | None = None,
-                     concept_view: list[dict] | None = None) -> list[dict]:
+                     concept_view: list[dict] | None = None, long_of=None) -> list[dict]:
     """今日涨停个股榜。每只给：题材及阶段、题材内身位、封单占流通市值%、各项子分和综合分。
     综合分 = 各子分(0~10)按 config.THEME_SCORE_WEIGHTS 加权，换算成0~100；拿不到的子项
     （没有历史行情→股性/位置，龙虎榜还没发布）不参与计分，剩下的权重重新归一。
     hist_of(code)->日K行列表（用来算股性/位置）；lhb_rows 是 db.list_lhb 的结果。
+    long_of(code)->大周期特征（long_cycle.at），没有就不参与计分。
     最后减去风险扣分（config.THEME_RISK_PENALTY）。没回测过，只用来排序参考。
     """
     stage_of = {t["industry"]: t["stage"] for t in theme_view}
@@ -493,6 +494,8 @@ def build_stock_view(zt_rows: list[dict], theme_view: list[dict], today: str,
         lhb = lhb_of.get(r["code"])
         extra = {"股性": _character_score(ch), "位置": _position_score(ch), "龙虎榜": _lhb_score(lhb, lhb_ready),
                  "量比": _volume_ratio_score(vr, sealed_early)}
+        cycle = long_of(r["code"]) if long_of else None
+        extra["大周期"] = long_cycle.score(cycle)
         sub.update({k: v for k, v in extra.items() if v is not None})
         used = {k: w[k] for k in sub if k in w}
         score = sum(sub[k] * used[k] for k in used) / (sum(used.values()) * 10) * 100
@@ -516,7 +519,7 @@ def build_stock_view(zt_rows: list[dict], theme_view: list[dict], today: str,
             "turnover_rate": r["turnover_rate"], "amount_yi": round(amount_yi, 2) if amount_yi is not None else None,
             "float_cap_yi": round(r["float_cap"] / 1e8, 1) if r.get("float_cap") else None,
             "pct_chg": r["pct_chg"], "score": round(score, 1), "sub_scores": sub, "trigger_date": today,
-            "character": ch, "lhb_ready": lhb_ready, "vol_ratio": vr,
+            "character": ch, "lhb_ready": lhb_ready, "vol_ratio": vr, "cycle": cycle,
             "lhb": None if lhb is None else {
                 "net_buy_yi": round((lhb["net_buy"] or 0) / 1e8, 3), "net_ratio": lhb["net_ratio"],
                 "reasons": lhb["reasons"], "interp": lhb["interp"], "seats_fetched": bool(lhb["seats_fetched"]),

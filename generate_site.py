@@ -14,10 +14,11 @@
 from __future__ import annotations
 
 import json
+import os
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
 
-from astock_toolkit import config, data_source as ds, db, theme_scanner as ts
+from astock_toolkit import config, data_source as ds, db, long_cycle as lc, theme_scanner as ts
 
 OUT_PATH = "index.html"
 
@@ -113,6 +114,10 @@ TEMPLATE = """<!doctype html>
   .badge.stage-萌芽, .badge.stage-冰点, .badge.stage-混沌轮动, .badge.stage-主线上升 { background: #1f6feb33; color: var(--accent); }
   .warn-row { display: flex; flex-wrap: wrap; gap: 8px; margin: -12px 0 18px; }
   .warn-tag { background: #d2992222; color: #d29922; border: 1px solid #d2992255; border-radius: 6px; padding: 2px 10px; font-size: 12.5px; }
+  .badge.lc-启动迹象 { background: #f8514933; color: var(--red); }
+  .badge.lc-有苗头 { background: #d2992233; color: #d29922; }
+  .badge.lc-沉寂 { background: #1f6feb33; color: var(--accent); }
+  .badge.lc-已拉升, .badge.lc-近期暴涨, .badge.lc-高位未深跌, .badge.lc-无暴涨史 { background: #8b949e33; color: var(--dim); }
   .badge.buy_signal { background: #3fb95033; color: var(--green); }
   .badge.expired { background: #8b949e33; color: var(--dim); }
   select {
@@ -145,6 +150,7 @@ TEMPLATE = """<!doctype html>
   @media (max-width: 860px) {
     .modal-columns { flex-direction: column; }
     .modal-left { flex: none; width: 100%; }
+    .modal-right { width: 100%; }
   }
   .modal-box h3 { margin: 0 0 4px; font-size: 17px; }
   .modal-box .modal-sub { color: var(--dim); font-size: 12.5px; margin-bottom: 14px; }
@@ -296,12 +302,21 @@ TEMPLATE = """<!doctype html>
         <div class="chart-tabs">
           <button class="chart-tab active" id="tab-daily">日K线</button>
           <button class="chart-tab" id="tab-intraday">今日分时</button>
+          <button class="chart-tab" id="tab-month">月K</button>
+          <button class="chart-tab" id="tab-quarter">季K</button>
+          <button class="chart-tab" id="tab-year">年K</button>
         </div>
         <div id="chart-container"></div>
         <div class="chart-legend" id="chart-legend-daily">
           <span><span class="dot" style="background:var(--red)"></span>收盘价高于开盘价（阳线）</span>
           <span><span class="dot" style="background:var(--green)"></span>收盘价低于开盘价（阴线）</span>
           <span><span class="dot" style="background:var(--accent)"></span>信号触发日</span>
+        </div>
+        <div class="chart-legend" id="chart-legend-long" style="display:none">
+          <span><span class="dot" style="background:var(--red)"></span>阳线</span>
+          <span><span class="dot" style="background:var(--green)"></span>阴线</span>
+          <span><span class="dot" style="background:#d29922"></span><span id="chart-ma-name"></span></span>
+          <span><span class="dot" style="background:var(--accent)"></span>上一轮见顶</span>
         </div>
         <div class="chart-legend" id="chart-legend-intraday" style="display:none">
           <span><span class="dot" style="background:var(--red)"></span>现价高于昨收</span>
@@ -590,7 +605,8 @@ function renderFundamentalsPanel(container, fund) {
 // generate_site.py 打包进 DATA.price_history 的本地历史行情缓存（扫描时早就
 // 拉取过了，这里只是重新展示，不会触发任何新的网络请求）。
 // ---------------------------------------------------------------------------
-function drawCandlestickSVG(rows, triggerDate) {
+function drawCandlestickSVG(rows, triggerDate, opts) {
+  opts = opts || {};
   // rows: [[date, open, high, low, close, volume], ...] 按日期升序
   const W = 780, H = 340, padL = 54, padR = 12, padT = 12, padB = 26;
   const volH = 60; // 底部成交量条区域高度
@@ -639,10 +655,22 @@ function drawCandlestickSVG(rows, triggerDate) {
     }
   });
 
+  if (opts.ma) {
+    const pts = [];
+    rows.forEach((row, i) => {
+      if (i + 1 < opts.ma) return;
+      let sum = 0;
+      for (let j = i - opts.ma + 1; j <= i; j++) sum += rows[j][4];
+      const v = sum / opts.ma;
+      if (v >= minP && v <= maxP) pts.push(x(i) + "," + y(v));
+    });
+    svg += `<polyline points="${pts.join(" ")}" fill="none" stroke="#d29922" stroke-width="1.2"/>`;
+  }
+
   // 底部日期刻度：首/中/末三个
   [0, Math.floor((n - 1) / 2), n - 1].forEach(i => {
     if (i < 0 || i >= n) return;
-    svg += `<text x="${x(i)}" y="${H - 6}" font-size="10" fill="var(--dim)" text-anchor="middle">${rows[i][0].slice(5)}</text>`;
+    svg += `<text x="${x(i)}" y="${H - 6}" font-size="10" fill="var(--dim)" text-anchor="middle">${opts.fullLabel ? rows[i][0] : rows[i][0].slice(5)}</text>`;
   });
 
   svg += `</svg>`;
@@ -840,7 +868,41 @@ function navigateChart(delta) {
   openChart(row.code, row.name, row.trigger_date);
 }
 
+// 长周期K线：按需加载 long/<代码>.json（月线），季线/年线在浏览器里合并出来。
+const _longCache = {};
+function fetchLongKline(code, cb) {
+  if (code in _longCache) { cb(_longCache[code]); return; }
+  fetch("long/" + code + ".json")
+    .then(r => r.ok ? r.json() : null)
+    .then(j => { _longCache[code] = j ? j.m : null; cb(_longCache[code]); })
+    .catch(() => cb(null));
+}
+function mergeBars(rows, keyOf) {
+  const out = [];
+  rows.forEach(r => {
+    const k = keyOf(r[0]), last = out[out.length - 1];
+    if (last && last[0] === k) {
+      last[2] = Math.max(last[2], r[2]); last[3] = Math.min(last[3], r[3]); last[4] = r[4]; last[5] += r[5];
+    } else out.push([k, r[1], r[2], r[3], r[4], r[5]]);
+  });
+  return out;
+}
+const LONG_PERIODS = {
+  month: { label: "月K", key: m => m, ma: 10, maName: "10月均线", count: 120 },
+  quarter: { label: "季K", key: m => m.slice(0, 4) + "Q" + Math.ceil(Number(m.slice(5, 7)) / 3), ma: 5, maName: "5季均线", count: 60 },
+  year: { label: "年K", key: m => m.slice(0, 4), ma: 5, maName: "5年均线", count: 30 },
+};
+// 大周期：只用本月之前已经走完的月线算（跟回测同一口径）。
+function cycleSummary(c) {
+  if (!c) return "";
+  const head = "大周期（截至" + c.through + "）：" + c.stage;
+  if (!c.rounds) return head + "，过去8年没有过一年内涨150%以上的行情";
+  return head + "　·　8年内大行情" + c.rounds + "轮，最近一轮 " + c.peak_month + " 见顶 +" + c.surge_pct +
+    "%，最深回撤 " + c.drawdown + "%，距前高 " + c.from_peak + "%";
+}
+let _chartSeq = 0;
 function openChart(code, name, triggerDate) {
+  const chartSeq = ++_chartSeq;
   const cached = (DATA.price_history || {})[code] || [];
   const posNote = _chartRows.length > 1
     ? "　（第" + (_chartIndex + 1) + "/" + _chartRows.length + "只，滚轮切换上/下一只）"
@@ -853,6 +915,59 @@ function openChart(code, name, triggerDate) {
   const tabIntraday = document.getElementById("tab-intraday");
   const legendDaily = document.getElementById("chart-legend-daily");
   const legendIntraday = document.getElementById("chart-legend-intraday");
+  const legendLong = document.getElementById("chart-legend-long");
+  const longTabs = Object.keys(LONG_PERIODS).map(k => [k, document.getElementById("tab-" + k)]);
+  const markTab = (which) => {
+    _chartActiveTab = which;
+    tabDaily.classList.toggle("active", which === "daily");
+    tabIntraday.classList.toggle("active", which === "intraday");
+    longTabs.forEach(([k, b]) => b.classList.toggle("active", which === k));
+    legendDaily.style.display = which === "daily" ? "" : "none";
+    legendIntraday.style.display = which === "intraday" ? "" : "none";
+    legendLong.style.display = which in LONG_PERIODS ? "" : "none";
+  };
+  const stale = (which) => chartSeq !== _chartSeq || _chartActiveTab !== which;
+  // 月/季/年K只有题材短线的股票有
+  const cycle = (DATA.long_cycle || {})[code];
+  longTabs.forEach(([, b]) => { b.hidden = !cycle; });
+  if (!cycle && _chartActiveTab in LONG_PERIODS) _chartActiveTab = "daily";
+
+  function showLongTab(period) {
+    const cfg = LONG_PERIODS[period];
+    markTab(period);
+    document.getElementById("chart-ma-name").textContent = cfg.maName;
+    renderQuotePanel(document.getElementById("quote-panel"), null, code);
+    subEl.textContent = "🔄 正在加载" + cfg.label + "…";
+    container.innerHTML = "";
+    fetchLongKline(code, (months) => {
+      if (stale(period)) return;
+      if (!months || !months.length) {
+        subEl.textContent = "这只股票还没有长周期数据。";
+        container.innerHTML = '<div class="empty">暂无' + cfg.label + '数据。</div>';
+        return;
+      }
+      const note = cycleSummary(cycle);
+      const draw = (bars, extra) => {
+        const merged = mergeBars(bars, cfg.key).slice(-cfg.count);
+        subEl.textContent = note + "　·　前复权" + extra;
+        container.innerHTML = drawCandlestickSVG(merged, cycle.peak_month ? cfg.key(cycle.peak_month) : null, { ma: cfg.ma, fullLabel: true });
+      };
+      draw(months, "");
+      // 用实时价把当月那根补到最新
+      fetchLiveQuote(code, (live) => {
+        if (stale(period) || !live || !(live.close > 0)) return;
+        const bars = months.map(r => r.slice());
+        const m = live.date.slice(0, 7), last = bars[bars.length - 1];
+        if (last[0] === m) {
+          last[2] = Math.max(last[2], live.high); last[3] = Math.min(last[3], live.low || live.close); last[4] = live.close;
+        } else if (m > last[0]) {
+          bars.push([m, live.open, live.high, live.low, live.close, live.volume]);
+        }
+        draw(bars, "　·　最新价 " + live.date);
+      });
+    });
+  }
+  longTabs.forEach(([k, b]) => { b.onclick = () => showLongTab(k); });
   let intradayData = null; // 缓存这次弹窗里已经取到的分时数据，来回切tab不用重新发请求
 
   function renderDaily(rows, liveNote) {
@@ -866,15 +981,12 @@ function openChart(code, name, triggerDate) {
   }
 
   function showDailyTab() {
-    _chartActiveTab = "daily";
-    tabDaily.classList.add("active");
-    tabIntraday.classList.remove("active");
-    legendDaily.style.display = "";
-    legendIntraday.style.display = "none";
+    markTab("daily");
     renderDaily(cached, "🔄 正在获取实时行情…");
     renderQuotePanel(document.getElementById("quote-panel"), null, code);
     // 只在打开的这一刻取一次快照，不设定时器、不自动刷新。
     fetchLiveQuote(code, (live) => {
+      if (stale("daily")) return;
       if (!live || !(live.close > 0)) {
         renderDaily(cached, cached.length ? "实时行情获取失败，以下是最近一次扫描缓存的数据" : "");
         return;
@@ -892,11 +1004,7 @@ function openChart(code, name, triggerDate) {
   }
 
   function showIntradayTab() {
-    _chartActiveTab = "intraday";
-    tabDaily.classList.remove("active");
-    tabIntraday.classList.add("active");
-    legendDaily.style.display = "none";
-    legendIntraday.style.display = "";
+    markTab("intraday");
     renderQuotePanel(document.getElementById("quote-panel"), null, code); // 分时tab不显示盘口面板
     if (intradayData) {
       subEl.textContent = "今日分时　·　🔴 实时（" + intradayData.points.length + "个数据点）";
@@ -906,6 +1014,7 @@ function openChart(code, name, triggerDate) {
     subEl.textContent = "🔄 正在获取今日分时数据…";
     container.innerHTML = "";
     fetchIntradayData(code, (data) => {
+      if (stale("intraday")) return;
       if (!data || !data.points.length) {
         subEl.textContent = "今日分时数据获取失败（可能还没开盘，或接口暂时不可用）。";
         container.innerHTML = '<div class="empty">暂无分时数据。</div>';
@@ -919,7 +1028,9 @@ function openChart(code, name, triggerDate) {
 
   tabDaily.onclick = showDailyTab;
   tabIntraday.onclick = showIntradayTab;
-  if (_chartActiveTab === "intraday") {
+  if (_chartActiveTab in LONG_PERIODS) {
+    showLongTab(_chartActiveTab);
+  } else if (_chartActiveTab === "intraday") {
     showIntradayTab();
   } else {
     showDailyTab();
@@ -1261,11 +1372,25 @@ addExport("pool2/list", "vs-table", pool2CsvColumns, "地量放量", (DATA.vs_la
     sp.title = r.risks.map(f => (f.date ? f.date + "　" : "") + f.title).join("\\n");
     return sp;
   }
+  const LC_ORDER = ["启动迹象", "有苗头", "沉寂", "已拉升", "高位未深跌", "近期暴涨", "无暴涨史"];
+  const trendCell = (r, k) => !r.cycle || r.cycle[k] == null ? "－" : (r.cycle[k] ? "✅ 上" : "下");
+  const trendSort = (r, k) => !r.cycle || r.cycle[k] == null ? null : Number(r.cycle[k]);
   const themeStockColumns = [
     { key: "code", label: "代码" },
     { key: "name", label: "名称" },
     { label: "综合分", render: r => { const sp = text("span", r.score.toFixed(1)); sp.title = Object.entries(r.sub_scores).map(([k, v]) => k + "：" + v).join("　") + (r.penalty ? "　｜　加权分 " + r.base_score + " − 风险扣分 " + r.penalty : ""); return sp; }, sort: r => r.score },
     { label: "风险", render: riskCell, sort: r => r.risks == null ? null : r.penalty },
+    // —— 大周期（月/季/年线和历史大行情）——
+    { label: "大周期", render: r => { if (!r.cycle) return "－"; const b = text("span", r.cycle.stage, { class: "badge lc-" + r.cycle.stage }); b.title = cycleSummary(r.cycle); return b; },
+      sort: r => r.cycle ? -LC_ORDER.indexOf(r.cycle.stage) : null },
+    { label: "月线", render: r => trendCell(r, "above_m"), sort: r => trendSort(r, "above_m") },
+    { label: "季线", render: r => trendCell(r, "above_q"), sort: r => trendSort(r, "above_q") },
+    { label: "年线", render: r => trendCell(r, "above_y"), sort: r => trendSort(r, "above_y") },
+    { label: "8年大行情", render: r => r.cycle ? r.cycle.rounds + "轮" : "－", sort: r => r.cycle && r.cycle.rounds },
+    { label: "上轮涨幅", render: r => r.cycle && r.cycle.rounds ? "+" + r.cycle.surge_pct + "%" : "－", sort: r => r.cycle && r.cycle.surge_pct },
+    { label: "见顶月份", render: r => r.cycle && r.cycle.rounds ? r.cycle.peak_month : "－", sort: r => r.cycle && r.cycle.months_since_peak },
+    { label: "距前高", render: r => r.cycle && r.cycle.rounds ? pctCell(r.cycle.from_peak) : "－", sort: r => r.cycle && r.cycle.from_peak },
+    { label: "5年分位", render: r => r.cycle ? r.cycle.pos5y.toFixed(0) + "%" : "－", sort: r => r.cycle && r.cycle.pos5y },
     { key: "industry", label: "行业" },
     { key: "theme", label: "主题材" },
     { label: "题材阶段", render: r => stageBadge(r.theme_stage), sort: r => config_stage_order(r.theme_stage) },
@@ -1297,9 +1422,13 @@ addExport("pool2/list", "vs-table", pool2CsvColumns, "地量放量", (DATA.vs_la
   ].concat(T.known_seats ? [{ label: "知名席位净买", render: r => r.lhb && r.lhb.known_n ? yiCell(r.lhb.known_net_yi, "（" + r.lhb.known_n + "席）") : (r.lhb && r.lhb.seats_fetched ? "－" : ""), sort: r => r.lhb && r.lhb.known_net_yi }] : []);
   renderTable(document.getElementById("theme-stock-table"), T.stocks, themeStockColumns, withChartClick);
 
+  const fromCycle = (k) => (r) => { const v = r.cycle ? r.cycle[k] : ""; return v === true ? "是" : (v === false ? "否" : v); };
   const csvCols = [
     { label: "代码", value: r => r.code }, { label: "名称", value: r => r.name },
     { label: "综合分", value: r => r.score }, { label: "行业", value: r => r.industry },
+    ...[["大周期", "stage"], ["月线上方", "above_m"], ["季线上方", "above_q"], ["年线上方", "above_y"], ["8年大行情轮数", "rounds"],
+      ["上轮涨幅(%)", "surge_pct"], ["见顶月份", "peak_month"], ["距前高(%)", "from_peak"], ["最深回撤(%)", "drawdown"],
+      ["5年分位(%)", "pos5y"]].map(([label, key]) => ({ label, value: fromCycle(key) })),
     { label: "主题材", value: r => r.theme }, { label: "涨停原因", value: r => r.reason }, { label: "题材阶段", value: r => r.theme_stage }, { label: "题材涨停数", value: r => r.theme_zt_count },
     { label: "题材内身位", value: r => r.rank_in_theme }, { label: "连板数", value: r => r.board_count },
     { label: "首次封板", value: r => fmtTime(r.first_seal) }, { label: "炸板次数", value: r => r.break_count },
@@ -1608,6 +1737,27 @@ def enrich_buy_signals(signals: list[dict], scan_date: str = "") -> None:
             s["hot_rank_change"] = hot["change"]
 
 
+def write_long_files(data: dict) -> None:
+    """long/<代码>.json：最近15年的月线，网页点开月/季/年K时按需加载。为了不让仓库每天涨
+    一大截，已有文件的数据日期落后不到7天就不重写（当月那根，网页打开时用实时价补最新）。"""
+    os.makedirs(config.LONG_KLINE_DIR, exist_ok=True)
+    for code, stock in data.items():
+        path = os.path.join(config.LONG_KLINE_DIR, code + ".json")
+        last = stock["last_date"]
+        try:
+            with open(path, encoding="utf-8") as f:
+                old = json.load(f)["d"]
+            if (datetime.fromisoformat(last) - datetime.fromisoformat(old)).days < 7:
+                continue
+        except (OSError, ValueError, KeyError, TypeError):
+            pass
+        rows = [[m, round(float(o), 3), round(float(h), 3), round(float(low), 3), round(float(c), 3), int(v)]
+                for m, o, h, low, c, v in zip(stock["months"], stock["open"], stock["high"],
+                                              stock["low"], stock["close"], stock["volume"])][-180:]
+        with open(path, "w", encoding="utf-8") as f:
+            json.dump({"d": last, "m": rows}, f, separators=(",", ":"))
+
+
 def build_theme_data() -> dict | None:
     """第三个股票池"题材短线"的网页数据：情绪表、题材热度表、当日涨停个股榜。
     原始数据来自 scan_theme.py 按日累积的表，阶段/警示/综合分在这里按 config 现算。
@@ -1622,6 +1772,10 @@ def build_theme_data() -> dict | None:
     lhb_rows = db.list_lhb(dates)
     lhb_ready = any(r["date"] == dates[-1] for r in lhb_rows)  # 最新交易日的榜单发布了没有
     bvps_of = {c: v["book_value_per_share"] for c, v in db.get_all_book_value_cache().items()}
+    long_data = {}
+    if os.path.exists(config.LONG_DB_PATH):   # scan_theme.py 抓的月线缓存
+        long_data = lc.load(r["code"] for r in zt_rows if r["date"] == dates[-1])
+        write_long_files(long_data)
     return {
         "latest_date": dates[-1],
         "last_scan_at": db.get_setting("last_theme_scan_at") or "",
@@ -1631,7 +1785,8 @@ def build_theme_data() -> dict | None:
         "stocks": ts.build_stock_view(zt_rows, themes, dates[-1], hist_of=db.get_cached_history,
                                       lhb_rows=lhb_rows, lhb_ready=lhb_ready,
                                       risk_of=db.get_theme_risk(dates[-1]), bvps_of=bvps_of,
-                                      concept_view=concepts),
+                                      concept_view=concepts,
+                                      long_of=lambda code: lc.at(long_data, code, dates[-1])),
         "lhb_ready": lhb_ready,
         "known_seats": bool(config.THEME_KNOWN_SEATS),
         "cfg": {"ferment_min": config.THEME_FERMENT_MIN, "climax_min": config.THEME_CLIMAX_MIN,
@@ -1672,6 +1827,7 @@ def build_data() -> dict:
         "vs_universe_count": db.get_setting("last_volume_surge_universe_count") or "",
         "volume_surge_signals": volume_surge_signals,
         "theme": theme,
+        "long_cycle": {r["code"]: r["cycle"] for r in theme["stocks"] if r.get("cycle")} if theme else {},
         "backtest": load_backtest(),
         "price_history": build_price_history(codes),
         "fundamentals": build_fundamentals(codes),

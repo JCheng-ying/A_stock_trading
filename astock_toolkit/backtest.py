@@ -23,11 +23,12 @@ from zoneinfo import ZoneInfo
 import numpy as np
 import pandas as pd
 
-from . import config, data_source as ds, theme_scanner as ts
+from . import config, data_source as ds, long_cycle as lc, theme_scanner as ts
 from .concurrency import run_concurrent
 
 HOLD_DAYS = (2, 3, 5, 10)
-FACTORS = list(config.THEME_SCORE_WEIGHTS)
+# "大周期"即使没计进综合分也照样检验
+FACTORS = list(config.THEME_SCORE_WEIGHTS) + ([] if "大周期" in config.THEME_SCORE_WEIGHTS else ["大周期"])
 
 LIMITATIONS = [
     "只有约一年数据（同花顺涨停池的回溯上限），只覆盖了这一段行情风格。",
@@ -37,6 +38,7 @@ LIMITATIONS = [
     "涨停原因是同花顺编辑归纳的，可能事后修订过（有轻微“事后诸葛”的风险）。",
     "卖出时默认能按收盘价成交，没考虑跌停卖不掉，实际亏损可能更大。",
     "已退市、拿不到K线的股票被丢掉了（幸存者偏差）。",
+    "大周期只用信号日之前走完的月份计算；它的阶段划分和打分是看结果之前定的，没有按回测调过。",
 ]
 
 
@@ -161,6 +163,7 @@ def build_samples(dates: list[str], log=print) -> tuple[pd.DataFrame, dict]:
                                           "inst_net": None, "known_net": None, "reasons": "", "interp": None,
                                           "seats_fetched": 0, "inst_n": None, "hk_net": None, "known_n": None,
                                           "seats_json": None})
+    cycle_data = lc.load(bars)
     index = {code: {b["date"]: i for i, b in enumerate(bs)} for code, bs in bars.items()}
 
     day_rows: dict[str, list[dict]] = {}
@@ -193,7 +196,8 @@ def build_samples(dates: list[str], log=print) -> tuple[pd.DataFrame, dict]:
         concepts = ts.build_concept_view(wrows, window)
         lhb_today = lhb.get(d, [])
         scored = ts.build_stock_view(wrows, [], d, hist_of=lambda c: bars.get(c, []), lhb_rows=lhb_today,
-                                     lhb_ready=bool(lhb_today), concept_view=concepts)
+                                     lhb_ready=bool(lhb_today), concept_view=concepts,
+                                     long_of=lambda c, day=d: lc.at(cycle_data, c, day))
         raw = {r["code"]: r for r in day_rows[d]}
         max_board = max((r["board_count"] for r in day_rows[d]), default=0)
         for s in scored:
@@ -217,6 +221,7 @@ def build_samples(dates: list[str], log=print) -> tuple[pd.DataFrame, dict]:
                              "上榜净买" if (lb["net_ratio"] or 0) > 0 else "上榜净卖",
                 "emotion": next(nm for up, nm in config.THEME_EMOTION_BOARD_BANDS if max_board <= up),
                 "zt_count": len(day_rows[d]),
+                "cycle": (s["cycle"] or {}).get("stage"),
             })
             row["next_close"] = row["open_gap"] = np.nan
             row["fillable"] = None
@@ -315,6 +320,7 @@ BUCKETS = {
     "当日涨停家数": ("zt_count", [-1, 40, 60, 90, 10000], ["≤40", "41~60", "61~90", ">90"]),
 }
 CATEGORIES = {"题材阶段": ("stage", ["萌芽", "发酵", "高潮", "分歧", "退潮"]),
+              "大周期阶段": ("cycle", lc.STAGES),
               "龙虎榜": ("lhb_state", ["未上榜", "上榜净买", "上榜净卖"]),
               "情绪阶段(最高连板)": ("emotion", [n for _, n in config.THEME_EMOTION_BOARD_BANDS])}
 
@@ -347,6 +353,10 @@ def calibrate(df: pd.DataFrame, dates: list[str]) -> dict:
     current = dict(config.THEME_SCORE_WEIGHTS)
     candidates = {"现行权重": current, "等权": {f: 10 for f in FACTORS}}
     candidates["现行去掉封板质量"] = {**current, "封板质量": 0}
+    if "大周期" not in current:
+        candidates["现行加大周期"] = {**current, "大周期": 10}
+    else:
+        candidates["现行去掉大周期"] = {**current, "大周期": 0}
     if total > 0:
         candidates["按训练段IC"] = {f: int(round(v / total * 100)) for f, v in pos.items()}
     results = {k: {"weights": w, "train": evaluate_weights(train, w), "test": evaluate_weights(test, w)}
@@ -364,15 +374,23 @@ def calibrate(df: pd.DataFrame, dates: list[str]) -> dict:
             "factors": factors, "candidates": results, "recommend_new": recommend}
 
 
-def run(log=print) -> dict:
+def run(log=print, offline: bool = False) -> dict:
     end = last_complete_day()
     log(f"[{datetime.now():%H:%M:%S}] 回测截止日 {end}")
-    dates = fetch_pools(end, log)
+    if offline:   # 只用缓存里已有的数据重算（改了打分规则时用），区间沿用上一次的结果
+        with open(config.BACKTEST_RESULT_PATH, encoding="utf-8") as f:
+            first, last = json.load(f)["range"]
+        with _conn() as c:
+            dates = [r[0] for r in c.execute("SELECT date FROM ths WHERE date BETWEEN ? AND ? ORDER BY date", (first, last))]
+    else:
+        dates = fetch_pools(end, log)
     log(f"[{datetime.now():%H:%M:%S}] 涨停池覆盖 {len(dates)} 个交易日（{dates[0]} ~ {dates[-1]}）")
     with _conn() as c:
         codes = sorted({x["code"] for r in c.execute("SELECT json FROM ths") for x in json.loads(r[0])})
-    fetch_klines(codes, end.isoformat(), log)
-    fetch_lhb(dates, log)
+    if not offline:
+        fetch_klines(codes, end.isoformat(), log)
+        lc.refresh(codes, 24 * 7, log=log)
+        fetch_lhb(dates, log)
     log(f"[{datetime.now():%H:%M:%S}] 逐日复盘打分 ...")
     df, info = build_samples(dates, log)
     log(f"[{datetime.now():%H:%M:%S}] 样本 {len(df)} 个，做统计和校准 ...")

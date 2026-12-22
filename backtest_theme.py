@@ -4,6 +4,7 @@
 用法：
     python backtest_theme.py      # 第一次要抓约一年的涨停池和几千只股票的日K，几分钟到十几分钟；
                                   # 数据缓存在 data/backtest.sqlite3，之后只补增量
+    python backtest_theme.py --offline   # 不联网，只用缓存按现在的打分规则重算
 结论写到 backtest_result.json（generate_site.py 会展示在网页上），逐样本明细在
 data/backtest_samples.csv。**不会自动改权重**：看完结论后手动改 config.THEME_SCORE_WEIGHTS。
 """
@@ -21,7 +22,7 @@ except (AttributeError, ValueError):
 
 
 def main():
-    r = backtest.run()
+    r = backtest.run(offline="--offline" in sys.argv)
     o, cal = r["overall"], r["calibration"]
     print(f"\n样本 {r['samples']} 个（{r['range'][0]} ~ {r['range'][1]}，{r['days']}个交易日）")
     print(f"全部涨停股：可买到比例 {o['fill_rate']:.0%}；次日收盘溢价 {o['next_close']}%（需已持有）")
