@@ -336,15 +336,19 @@ def get_lhb_seats(code: str, date: str, known_seats: list[str]) -> dict | None:
     date 格式 YYYYMMDD。任何一次请求失败、或拿到的是空表（可能还没发布）都返回 None，
     调用方下次再试。净额 = 该席位买入 - 卖出，仅覆盖进入买卖前五的席位，不是全部成交。
     """
+    # 创业板/科创板的榜单里，买入前五那张表的"卖出金额"是空值（NaN），卖出前五同理——要当0处理，
+    # 否则净额会算成 NaN。（NaN 在 Python 里是"真值"，`x or 0` 拦不住它。）
+    amt = lambda v: 0.0 if pd.isna(v) else float(v)  # noqa: E731
     seats: dict = {}
+    inst_per_list = []
     try:
         for flag in ("买入", "卖出"):
             x = _retry(lambda: ak.stock_lhb_stock_detail_em(symbol=code, date=date, flag=flag), tries=2, delay=1.5)
             if x is None or x.empty:
                 return None
-            for _, r in x.iterrows():
-                key = (str(r["交易营业部名称"]), float(r["买入金额"] or 0), float(r["卖出金额"] or 0))
-                seats[key] = None  # 同一席位会同时出现在买入和卖出前五里（以及多个上榜原因），去重
+            keys = {(str(r["交易营业部名称"]), amt(r["买入金额"]), amt(r["卖出金额"])) for _, r in x.iterrows()}
+            inst_per_list.append(sum(1 for k in keys if k[0] == "机构专用"))
+            seats.update(dict.fromkeys(keys))  # 同一席位会同时出现在两张表里（以及多个上榜原因），去重
     except Exception as e:  # noqa: BLE001
         _record_error(e, f"get_lhb_seats({code},{date})")
         return None
@@ -354,7 +358,8 @@ def get_lhb_seats(code: str, date: str, known_seats: list[str]) -> dict | None:
     net = lambda ks: sum(k[1] - k[2] for k in ks)  # noqa: E731
     import json
     top = sorted(seats, key=lambda k: -(k[1] + k[2]))[:8]
-    return {"inst_n": len(inst), "inst_net": net(inst), "hk_net": net(hk),
+    # 机构席位都叫"机构专用"，空值那种表里没法把同一家机构的买、卖两行对上，席位数取两张表里较多的那个
+    return {"inst_n": max(inst_per_list), "inst_net": net(inst), "hk_net": net(hk),
             "known_n": len(known), "known_net": net(known),
             "seats_json": json.dumps([[k[0], k[1], k[2]] for k in top], ensure_ascii=False)}
 

@@ -1158,7 +1158,7 @@ document.getElementById("download-pool2").addEventListener("click", () => {
     (T.known_seats ? "" : "“知名席位”名单还是空的（config.THEME_KNOWN_SEATS 里自己填营业部关键词后才会出这一列）；") +
     (T.lhb_ready ? "" : "最新交易日的龙虎榜还没发布（一般傍晚才出），所以这天的龙虎榜列显示“待发布”、也不计入综合分；") +
     "点表头可排序，点一行看K线（弹窗里滚轮切换上/下一只）。";
-  const yiCell = (v, suffix) => { const sp = el("span", { class: v >= 0 ? "pct-pos" : "pct-neg" }); sp.textContent = (v >= 0 ? "+" : "") + v.toFixed(2) + "亿" + (suffix || ""); return sp; };
+  const yiCell = (v, suffix) => { if (v == null || isNaN(v)) return "－"; const sp = el("span", { class: v >= 0 ? "pct-pos" : "pct-neg" }); sp.textContent = (v >= 0 ? "+" : "") + v.toFixed(2) + "亿" + (suffix || ""); return sp; };
   // 龙虎榜列：榜单还没发布 → "待发布"；发布了但没上榜 → "－"；上榜 → 净买额，悬停看原因/解读/席位。
   function lhbNetCell(r) {
     if (!r.lhb_ready) return "待发布";
