@@ -245,6 +245,38 @@ def get_vol_ratio_map_via_tencent(codes: list[str], date: str, batch_size: int =
     return result
 
 
+def get_announcements(code: str) -> list[tuple[str, str]] | None:
+    """个股最近50条公告 [(公告日期YYYY-MM-DD, 标题)]，东方财富公告接口。取不到返回 None
+    （跟"没有公告"的空列表区分开）。
+    """
+    try:
+        resp = _retry(lambda: requests.get(
+            "https://np-anotice-stock.eastmoney.com/api/security/ann",
+            params={"sr": -1, "page_size": 50, "page_index": 1, "ann_type": "A",
+                    "client_source": "web", "stock_list": code}))
+        return [(x["notice_date"][:10], x["title"]) for x in resp.json()["data"]["list"]]
+    except Exception as e:  # noqa: BLE001
+        _record_error(e, f"get_announcements({code})")
+        return None
+
+
+def get_unlock_map(start: str, end: str) -> dict | None:
+    """start~end（YYYYMMDD）之间的限售股解禁 {code: [(解禁日期, 占解禁前流通市值比例, 限售股类型)]}，
+    东方财富，一次取全市场。取不到返回 None。
+    """
+    try:
+        df = _retry(lambda: ak.stock_restricted_release_detail_em(start_date=start, end_date=end))
+    except Exception as e:  # noqa: BLE001
+        _record_error(e, f"get_unlock_map({start},{end})")
+        return None
+    out: dict = {}
+    for _, r in df.iterrows():
+        if pd.notna(r["占解禁前流通市值比例"]):
+            out.setdefault(r["股票代码"], []).append(
+                (str(r["解禁时间"])[:10], float(r["占解禁前流通市值比例"]), str(r["限售股类型"])))
+    return out
+
+
 def get_lhb_board(start: str, end: str) -> list[dict]:
     """龙虎榜榜单（东方财富），start/end 格式 YYYYMMDD，一次取一段日期。同一只股票同一天
     可能因多个上榜原因占多行（金额是当天合计、各行相同），这里合并成一行，原因用 | 连接。

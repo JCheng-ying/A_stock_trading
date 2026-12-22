@@ -1130,8 +1130,8 @@ document.getElementById("download-pool2").addEventListener("click", () => {
   // 当日涨停个股榜
   document.getElementById("theme-stock-meta").textContent =
     "综合分（初版，0~100）= " + Object.entries(T.cfg.weights).map(([k, v]) => k + v).join(" / ") +
-    " 加权，各项子分 0~10；鼠标悬停在分数上看明细；拿不到的子项（没有历史行情、龙虎榜没发布）不计入、权重重新归一。" +
-    "量比 = 当天成交量 / 前5个交易日平均成交量。权重未经回测，只用来排序参考，不是上涨概率。封单占比 = 封板资金 / 流通市值。" +
+    " 加权，各项子分 0~10，再减去风险扣分；鼠标悬停在分数上看明细；拿不到的子项（没有历史行情、龙虎榜没发布）不计入、权重重新归一。" +
+    "量比 = 当天成交量 / 前5个交易日平均成交量。风险 = 近30天公告标题关键词（立案/退市风险/减持/监管函问询/严重异动/诉讼冻结）+ 未来30天解禁 + 每股净资产≤1元；按标题匹配会有误报漏报，悬停看标题、点开原文核对。权重未经回测，只用来排序参考，不是上涨概率。封单占比 = 封板资金 / 流通市值。" +
     "股性 = 近250日（不含今天）涨停次数、涨停次日平均涨幅/上涨率、涨停次日继续涨停的比例（样本少时只是参考）；" +
     "位置 = 收盘价在近一年的分位（越低越是低位）、近10日涨幅、偏离20日线、距一年高点、5/10/20日均线多头。" +
     "龙虎榜 = 当天龙虎榜净买额，悬停看上榜原因和席位；机构净买只统计买卖前五席位里的“机构专用”；" +
@@ -1151,10 +1151,20 @@ document.getElementById("download-pool2").addEventListener("click", () => {
       seatLines.length ? "前几大席位（仅买卖前五）：\\n" + seatLines.join("\\n") : "席位明细还没取到"].filter(Boolean).join("\\n");
     return sp;
   }
+  // 风险列：没查到公告 → "未查"（不等于没风险）；查过没命中 → "－"；命中 → 类型+扣分，悬停看公告标题。
+  function riskCell(r) {
+    if (r.risks == null) return "未查";
+    if (r.risks.length === 0) return "－";
+    const sp = el("span", { class: "warn-tag" });
+    sp.textContent = r.risks.map(f => f.type).join("、") + (r.penalty ? " −" + r.penalty : "");
+    sp.title = r.risks.map(f => (f.date ? f.date + "　" : "") + f.title).join("\\n");
+    return sp;
+  }
   const themeStockColumns = [
     { key: "code", label: "代码" },
     { key: "name", label: "名称" },
-    { label: "综合分", render: r => { const sp = text("span", r.score.toFixed(1)); sp.title = Object.entries(r.sub_scores).map(([k, v]) => k + "：" + v).join("　"); return sp; }, sort: r => r.score },
+    { label: "综合分", render: r => { const sp = text("span", r.score.toFixed(1)); sp.title = Object.entries(r.sub_scores).map(([k, v]) => k + "：" + v).join("　") + (r.penalty ? "　｜　加权分 " + r.base_score + " − 风险扣分 " + r.penalty : ""); return sp; }, sort: r => r.score },
+    { label: "风险", render: riskCell, sort: r => r.risks == null ? null : r.penalty },
     { key: "industry", label: "行业" },
     { label: "题材阶段", render: r => stageBadge(r.theme_stage), sort: r => config_stage_order(r.theme_stage) },
     { label: "题材涨停数", key: "theme_zt_count" },
@@ -1205,6 +1215,8 @@ document.getElementById("download-pool2").addEventListener("click", () => {
     { label: "龙虎榜净买(亿)", value: r => r.lhb && r.lhb.net_buy_yi },
     { label: "龙虎榜机构净买(亿)", value: r => r.lhb && r.lhb.inst_net_yi },
     { label: "龙虎榜上榜原因", value: r => r.lhb && r.lhb.reasons },
+    { label: "风险扣分", value: r => r.penalty },
+    { label: "风险项", value: r => r.risks == null ? "未查" : r.risks.map(f => f.type + "：" + f.title).join("；") },
   ];
   document.getElementById("download-pool3").addEventListener("click", () => {
     downloadCSV(T.stocks, csvCols, "astock_题材短线_" + T.latest_date + ".csv");
@@ -1317,13 +1329,15 @@ def build_theme_data() -> dict | None:
     themes = ts.build_theme_view(zt_rows, zb_rows, dates)
     lhb_rows = db.list_lhb(dates)
     lhb_ready = any(r["date"] == dates[-1] for r in lhb_rows)  # 最新交易日的榜单发布了没有
+    bvps_of = {c: v["book_value_per_share"] for c, v in db.get_all_book_value_cache().items()}
     return {
         "latest_date": dates[-1],
         "last_scan_at": db.get_setting("last_theme_scan_at") or "",
         "sentiment": ts.build_sentiment_view(sent_rows, zt_rows),
         "themes": themes,
         "stocks": ts.build_stock_view(zt_rows, themes, dates[-1], hist_of=db.get_cached_history,
-                                      lhb_rows=lhb_rows, lhb_ready=lhb_ready),
+                                      lhb_rows=lhb_rows, lhb_ready=lhb_ready,
+                                      risk_of=db.get_theme_risk(dates[-1]), bvps_of=bvps_of),
         "lhb_ready": lhb_ready,
         "known_seats": bool(config.THEME_KNOWN_SEATS),
         "cfg": {"ferment_min": config.THEME_FERMENT_MIN, "climax_min": config.THEME_CLIMAX_MIN,

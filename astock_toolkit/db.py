@@ -116,6 +116,11 @@ CREATE TABLE IF NOT EXISTS lhb_daily (         -- 每日龙虎榜（全部上榜
     seats_json TEXT,                  -- 前几大席位 [[名称, 买入额, 卖出额], ...]
     PRIMARY KEY (date, code)
 );
+CREATE TABLE IF NOT EXISTS theme_risk (        -- 涨停股的风险项（公告关键词+解禁），按交易日存
+    date TEXT, code TEXT,
+    flags_json TEXT,          -- [{"type","date","title"}]，空列表=查过了、没命中
+    PRIMARY KEY (date, code)
+);
 """
 
 SCHEMA = WATCHLIST_CREATE_SQL + VOLUME_SURGE_CREATE_SQL + BOOK_VALUE_CACHE_CREATE_SQL + THEME_CREATE_SQL + """
@@ -462,16 +467,25 @@ _SENT_COLS = ("date", "zt_count", "zb_count", "dt_count", "prev_count", "prev_av
 
 
 def save_theme_day(date, zt_rows, zb_rows, sentiment):
-    """整天覆盖写入（先删后插，重跑同一天不会留下旧数据）。date: YYYY-MM-DD。"""
+    """整天覆盖写入（先删后插，重跑同一天不会留下旧数据）。date: YYYY-MM-DD。
+    zb_rows=None 表示这次炸板池没取到：保留库里原有的炸板数据。sentiment 里值为 None 的字段
+    同样沿用原有的——重跑时某个接口超时，不能把之前已经取到的数据冲掉。
+    """
     with get_conn() as conn:
+        old = conn.execute("SELECT * FROM sentiment_daily WHERE date=?", (date,)).fetchone()
+        if old:
+            sentiment = {**sentiment, **{k: old[k] for k in old.keys() if sentiment.get(k) is None and k != "fetched_at"}}
+        old_vr = dict(conn.execute("SELECT code, vol_ratio FROM zt_daily WHERE date=?", (date,)).fetchall())
+        zt_rows = [{**r, "vol_ratio": r.get("vol_ratio") or old_vr.get(r["code"])} for r in zt_rows]
         conn.execute("DELETE FROM zt_daily WHERE date=?", (date,))
-        conn.execute("DELETE FROM zb_daily WHERE date=?", (date,))
+        if zb_rows is not None:
+            conn.execute("DELETE FROM zb_daily WHERE date=?", (date,))
         conn.executemany(
             f"INSERT INTO zt_daily ({','.join(_ZT_COLS)}) VALUES ({','.join(':' + c for c in _ZT_COLS)})",
             [{**{c: None for c in _ZT_COLS}, **r, "date": date} for r in zt_rows])
         conn.executemany(
             f"INSERT INTO zb_daily ({','.join(_ZB_COLS)}) VALUES ({','.join(':' + c for c in _ZB_COLS)})",
-            [{**{c: None for c in _ZB_COLS}, **r, "date": date} for r in zb_rows])
+            [{**{c: None for c in _ZB_COLS}, **r, "date": date} for r in (zb_rows or [])])
         sent = {**{c: None for c in _SENT_COLS}, **sentiment, "date": date,
                 "fetched_at": datetime.now().strftime("%Y-%m-%d %H:%M:%S")}
         conn.execute(
@@ -558,3 +572,16 @@ def list_lhb(dates):
         q = ",".join("?" * len(dates))
         return [dict(r) for r in conn.execute(
             f"SELECT * FROM lhb_daily WHERE date IN ({q}) ORDER BY date, code", list(dates)).fetchall()]
+
+
+def save_theme_risk(date, code, flags_json):
+    with get_conn() as conn:
+        conn.execute("INSERT OR REPLACE INTO theme_risk (date, code, flags_json) VALUES (?, ?, ?)",
+                     (date, code, flags_json))
+
+
+def get_theme_risk(date):
+    """{code: flags_json}；不在结果里的股票=那天没查到（不等于没风险）。"""
+    with get_conn() as conn:
+        return {r["code"]: r["flags_json"] for r in conn.execute(
+            "SELECT code, flags_json FROM theme_risk WHERE date=?", (date,)).fetchall()}

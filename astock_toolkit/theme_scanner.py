@@ -347,13 +347,48 @@ def _volume_ratio_score(vr: float | None, sealed_early: bool) -> float | None:
     return 6.0 if vr <= 5 else 3.0
 
 
+# 标题关键词 -> 风险类型。每条：(类型, 命中任一, 排除任一)。按公告标题匹配，只能算提示：
+# "不减持承诺""减持计划终止"这类不算减持；再融资的"审核问询函"是常规流程，不算监管问询。
+_RISK_RULES = [
+    ("退市风险", ("退市风险", "终止上市"), ("撤销", "消除", "不存在")),
+    ("立案调查", ("立案",), ("结案", "撤销")),
+    ("减持", ("减持",), ("不减持", "终止", "未减持", "未实施", "承诺", "回购股份减持")),
+    ("监管函/问询", ("问询函", "关注函", "监管函", "警示函", "监管措施", "纪律处分", "行政处罚"),
+     ("审核问询", "审核中心", "募集说明书", "发行股票", "非本公司")),
+    ("严重异动/停牌核查", ("严重异常波动", "停牌核查"), ("复牌",)),
+    ("诉讼/冻结/违约", ("诉讼", "仲裁", "冻结", "违约"), ("解除冻结", "解冻", "撤诉", "胜诉")),
+]
+
+
+def risk_flags_from(announcements: list[tuple[str, str]], unlocks: list[tuple], since: str) -> list[dict]:
+    """announcements: [(日期, 标题)]，只看 since 之后的；unlocks: [(日期, 比例, 类型)]。
+    同一类型只留最近的一条，避免一件事的多份公告重复扣分。
+    """
+    found: dict = {}
+    for day, title in sorted(announcements, reverse=True):
+        if day < since:
+            continue
+        for kind, hit, skip in _RISK_RULES:
+            if kind not in found and any(k in title for k in hit) and not any(k in title for k in skip):
+                found[kind] = {"type": kind, "date": day, "title": title}
+    if unlocks:
+        total = sum(u[1] for u in unlocks)
+        if total >= config.THEME_UNLOCK_MIN_RATIO:
+            kind = "大额解禁" if total >= config.THEME_UNLOCK_BIG_RATIO else "解禁"
+            first = min(unlocks)
+            found[kind] = {"type": kind, "date": first[0],
+                           "title": f"未来{config.THEME_UNLOCK_AHEAD_DAYS}天解禁约占流通市值{total:.1%}（{first[2]}）"}
+    return list(found.values())
+
+
 def build_stock_view(zt_rows: list[dict], theme_view: list[dict], today: str,
-                     hist_of=None, lhb_rows: list[dict] | None = None, lhb_ready: bool = False) -> list[dict]:
+                     hist_of=None, lhb_rows: list[dict] | None = None, lhb_ready: bool = False,
+                     risk_of: dict | None = None, bvps_of: dict | None = None) -> list[dict]:
     """今日涨停个股榜。每只给：题材及阶段、题材内身位、封单占流通市值%、各项子分和综合分。
     综合分 = 各子分(0~10)按 config.THEME_SCORE_WEIGHTS 加权，换算成0~100；拿不到的子项
     （没有历史行情→股性/位置，龙虎榜还没发布）不参与计分，剩下的权重重新归一。
     hist_of(code)->日K行列表（用来算股性/位置）；lhb_rows 是 db.list_lhb 的结果。
-    还缺风险项，也没回测过，只用来排序参考。
+    最后减去风险扣分（config.THEME_RISK_PENALTY）。没回测过，只用来排序参考。
     """
     stage_of = {t["industry"]: t["stage"] for t in theme_view}
     count_of = {t["industry"]: t["zt_count"] for t in theme_view}
@@ -395,7 +430,19 @@ def build_stock_view(zt_rows: list[dict], theme_view: list[dict], today: str,
         sub.update({k: v for k, v in extra.items() if v is not None})
         used = {k: w[k] for k in sub if k in w}
         score = sum(sub[k] * used[k] for k in used) / (sum(used.values()) * 10) * 100
+        # 风险扣分：公告/解禁的命中项（scan_theme.py 存的）+ 净资产偏低（财报缓存）。
+        # risk_of 里没有这只股票 = 那天没查到，不等于没风险，页面显示"未查"。
+        flags = None
+        if risk_of is not None and r["code"] in risk_of:
+            flags = json.loads(risk_of[r["code"]])
+        bvps = (bvps_of or {}).get(r["code"])
+        if bvps is not None and bvps <= config.MIN_BOOK_VALUE_PER_SHARE:
+            flags = (flags or []) + [{"type": "净资产偏低", "date": "", "title": f"每股净资产 {bvps:.2f} 元"}]
+        penalty = min(config.THEME_RISK_PENALTY_CAP,
+                      sum(config.THEME_RISK_PENALTY.get(f["type"], 0) for f in (flags or [])))
+        base_score, score = score, max(0.0, score - penalty)
         out.append({
+            "base_score": round(base_score, 1), "penalty": penalty, "risks": flags,
             "code": r["code"], "name": r["name"], "industry": industry, "theme_stage": stage,
             "theme_zt_count": count_of.get(industry, len(by_industry[industry])),
             "rank_in_theme": rank, "board_count": r["board_count"], "first_seal": r["first_seal"],
