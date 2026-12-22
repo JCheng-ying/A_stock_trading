@@ -65,8 +65,38 @@ TEMPLATE = """<!doctype html>
   th { color: var(--dim); font-weight: 500; position: sticky; top: 0; background: var(--panel); }
   td.note, th.note { white-space: normal; min-width: 260px; }
   tr:hover td { background: #1c2129; }
+  [hidden] { display: none !important; }
+  .nav {
+    display: flex; gap: 4px; overflow-x: auto; white-space: nowrap; position: sticky; top: 0; z-index: 20;
+    background: var(--bg); border-bottom: 1px solid var(--border); margin: 10px 0 18px; padding: 6px 0;
+  }
+  .nav { scrollbar-width: none; }
+  .nav::-webkit-scrollbar { display: none; }
+  .nav a { color: var(--dim); text-decoration: none; padding: 6px 14px; border-radius: 6px; font-size: 14px; }
+  .nav a:hover { color: var(--text); }
+  .nav a.active { color: var(--accent); background: var(--panel); }
+  .subbar { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin: 4px 0 14px; }
+  .subbar .btn { margin: 0 0 0 auto; }
+  .subtab {
+    background: none; color: var(--dim); border: 1px solid var(--border); border-radius: 999px;
+    padding: 5px 14px; font-size: 13px; cursor: pointer;
+  }
+  .subtab.active { color: var(--accent); border-color: var(--accent); }
+  .cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(290px, 1fr)); gap: 14px; }
+  .card {
+    display: flex; flex-direction: column; gap: 10px; text-decoration: none; color: var(--text);
+    background: var(--panel); border: 1px solid var(--border); border-radius: 10px; padding: 18px 20px;
+  }
+  .card:hover { border-color: var(--accent); }
+  .card .title { font-size: 17px; font-weight: 600; }
+  .card .desc { color: var(--dim); font-size: 13px; }
+  .card .nums { display: flex; flex-wrap: wrap; gap: 8px 22px; }
+  .card .num .label { font-size: 12px; color: var(--dim); }
+  .card .num .value { font-size: 19px; font-weight: 600; }
+  .card .foot { display: flex; justify-content: space-between; gap: 8px; font-size: 12px; color: var(--dim); margin-top: auto; }
+  .card .go { color: var(--accent); white-space: nowrap; }
   .table-scroll {
-    overflow-x: auto; border: 1px solid var(--border); border-radius: 8px;
+    max-height: 72vh; overflow: auto; border: 1px solid var(--border); border-radius: 8px;
     background: var(--panel);
   }
   .empty { color: var(--dim); padding: 16px; font-size: 13.5px; }
@@ -160,65 +190,94 @@ TEMPLATE = """<!doctype html>
 <body>
 <div class="wrap">
   <h1>📈 A股底部首板看板</h1>
-  <div class="meta" id="meta"></div>
+  <nav class="nav" id="nav">
+    <a href="#home" data-page="home">首页</a>
+    <a href="#pool1" data-page="pool1">🎯 底部首板</a>
+    <a href="#pool2" data-page="pool2">🔍 放量突破</a>
+    <a href="#theme" data-page="theme">🔥 题材短线</a>
+    <a href="#backtest" data-page="backtest">🧪 历史回测</a>
+  </nav>
 
-  <div class="stat-row" id="stats"></div>
+  <section class="page" data-page="home">
+    <div class="meta">点一个板块看完整内容。每个板块里的下载按钮，下载的就是当前看到的那张表。</div>
+    <div class="cards" id="home-cards"></div>
+  </section>
 
-  <button class="btn" id="download-pool1">📥 下载股票池一数据（CSV）</button>
+  <section class="page" data-page="pool1" hidden>
+    <h2>🎯 股票池一：底部首板</h2>
+    <div class="meta" id="meta"></div>
+    <div class="stat-row" id="stats"></div>
+    <div class="subbar"></div>
+    <div class="view" data-view="buy" data-label="重点关注（回调至买点）">
+      <div id="buy-table"></div>
+    </div>
+    <div class="view" data-view="new" data-label="本次扫描新增">
+      <div class="meta" id="new-heading"></div>
+      <div id="new-table"></div>
+    </div>
+    <div class="view" data-view="board" data-label="板块热门度">
+      <div id="board-table"></div>
+    </div>
+    <div class="view" data-view="all" data-label="完整信号记录">
+      <select id="status-filter"></select>
+      <div id="all-table"></div>
+    </div>
+  </section>
 
-  <h2>📊 板块热门度</h2>
-  <div id="board-table"></div>
+  <section class="page" data-page="pool2" hidden>
+    <h2>🔍 股票池二：地量后放量突破</h2>
+    <div class="meta" id="vs-meta"></div>
+    <div class="subbar"></div>
+    <div class="view" data-view="list" data-label="放量突破名单">
+      <div id="vs-table"></div>
+    </div>
+  </section>
 
-  <h2 id="new-heading">🆕 本次扫描新增</h2>
-  <div id="new-table"></div>
+  <section class="page" data-page="theme" hidden>
+    <h2>🔥 股票池三：题材短线</h2>
+    <div class="meta" id="theme-meta"></div>
+    <div class="stat-row" id="theme-stats"></div>
+    <div class="warn-row" id="theme-warn"></div>
+    <div class="subbar"></div>
+    <div class="view" data-view="stocks" data-label="今日涨停个股榜">
+      <div class="meta" id="theme-stock-meta"></div>
+      <div class="meta" id="theme-bt-note"></div>
+      <div id="theme-stock-table"></div>
+    </div>
+    <div class="view" data-view="concept" data-label="概念题材热度">
+      <div class="meta" id="concept-table-meta"></div>
+      <div id="concept-table"></div>
+    </div>
+    <div class="view" data-view="industry" data-label="行业热度">
+      <div class="meta" id="theme-table-meta"></div>
+      <div id="theme-table"></div>
+    </div>
+    <div class="view" data-view="sentiment" data-label="市场情绪记录">
+      <div class="meta">情绪只做“闸门”提示，不参与个股打分。</div>
+      <div id="sentiment-table"></div>
+    </div>
+  </section>
 
-  <h2>🎯 重点关注：回调至买点区间</h2>
-  <div id="buy-table"></div>
-
-  <h2>📋 完整信号记录</h2>
-  <select id="status-filter"></select>
-  <div id="all-table"></div>
-
-  <h1 style="margin-top:56px">🔍 股票池二：地量后放量突破</h1>
-  <div class="meta" id="vs-meta"></div>
-  <button class="btn" id="download-pool2">📥 下载股票池二数据（CSV）</button>
-  <div id="vs-table"></div>
-
-  <h1 style="margin-top:56px">🔥 股票池三：题材短线</h1>
-  <div class="meta" id="theme-meta"></div>
-  <button class="btn" id="download-pool3">📥 下载股票池三数据（CSV）</button>
-
-  <h2>🌡️ 市场情绪（闸门，不参与个股打分）</h2>
-  <div class="stat-row" id="theme-stats"></div>
-  <div class="warn-row" id="theme-warn"></div>
-  <div id="sentiment-table"></div>
-
-  <h2>🔥 概念题材热度（按涨停原因汇总）</h2>
-  <div class="meta" id="concept-table-meta"></div>
-  <div id="concept-table"></div>
-
-  <h2>🧭 行业热度（按所属行业汇总）</h2>
-  <div class="meta" id="theme-table-meta"></div>
-  <div id="theme-table"></div>
-
-  <h2>📈 今日涨停个股榜</h2>
-  <div class="meta" id="theme-stock-meta"></div>
-  <div class="meta" id="theme-bt-note"></div>
-  <div id="theme-stock-table"></div>
-
-  <h2>🧪 历史回测与权重校准</h2>
-  <div class="meta" id="bt-meta"></div>
-  <p id="bt-conclusion"></p>
-  <div class="stat-row" id="bt-stats"></div>
-  <h3>各因子有没有用（同一天内的排序能力）</h3>
-  <div class="meta" id="bt-factor-meta"></div>
-  <div id="bt-factor-table"></div>
-  <h3>权重方案对比（只看没参与定权重的检验段）</h3>
-  <div id="bt-weight-table"></div>
-  <h3>分组统计</h3>
-  <select id="bt-dim"></select>
-  <div id="bt-bucket-table"></div>
-  <div class="meta" id="bt-limits"></div>
+  <section class="page" data-page="backtest" hidden>
+    <h2>🧪 题材短线：历史回测与权重校准</h2>
+    <div class="meta" id="bt-meta"></div>
+    <p id="bt-conclusion"></p>
+    <div class="stat-row" id="bt-stats"></div>
+    <div class="subbar"></div>
+    <div class="view" data-view="factor" data-label="各因子有没有用">
+      <div class="meta" id="bt-factor-meta"></div>
+      <div id="bt-factor-table"></div>
+    </div>
+    <div class="view" data-view="weight" data-label="权重方案对比">
+      <div class="meta">只看没参与定权重的检验段。</div>
+      <div id="bt-weight-table"></div>
+    </div>
+    <div class="view" data-view="bucket" data-label="分组统计">
+      <select id="bt-dim"></select>
+      <div id="bt-bucket-table"></div>
+    </div>
+    <div class="meta" id="bt-limits" style="margin-top:20px"></div>
+  </section>
 
   <footer>纯决策辅助，不构成投资建议，买卖操作请自行判断。数据来源 AKShare，每日更新。</footer>
 </div>
@@ -276,6 +335,7 @@ function text(tag, s, attrs) { return el(tag, attrs, [document.createTextNode(s 
 // 列的排序值：优先用 c.sort(row)，没有就用 row[c.key]；两个都没有的列点不动。
 function renderTable(container, rows, columns, onRowClick) {
   container.innerHTML = "";
+  container.currentRows = rows || [];
   if (!rows || rows.length === 0) {
     container.appendChild(el("div", { class: "empty" }, [document.createTextNode("暂无数据。")]));
     return;
@@ -328,6 +388,7 @@ function renderTable(container, rows, columns, onRowClick) {
     ths.forEach((th, i) => {
       th.textContent = columns[i].label + (columns[i] === sortCol ? (sortDir === "desc" ? " ▼" : " ▲") : "");
     });
+    container.currentRows = view;
     tbody.innerHTML = "";
     view.forEach((row, index) => {
       const tr = el("tr", onRowClick ? { class: "clickable", title: "点击查看K线图（弹窗里滚轮可切换上/下一只）" } : null);
@@ -947,7 +1008,7 @@ const indicatorColumns = [
 const todayPctColumn = { label: "当日涨跌幅", render: r => pctCell(r.pct_chg), sort: r => r.pct_chg };
 
 const scanDate = (DATA.last_scan_at || "").slice(0, 10);
-document.getElementById("new-heading").textContent = "🆕 本次扫描新增（" + scanDate + "）";
+document.getElementById("new-heading").textContent = "扫描日期 " + scanDate + " 新增的首板信号";
 const newSignals = DATA.signals.filter(s => (s.added_at || "").slice(0, 10) === scanDate);
 const signalColumns = [
   { key: "code", label: "代码" },
@@ -1063,14 +1124,18 @@ const pool2CsvColumns = [
   { label: "添加时间", value: r => r.added_at },
 ];
 
-document.getElementById("download-pool1").addEventListener("click", () => {
-  const d = scanDate || "无日期";
-  downloadCSV(DATA.signals, pool1CsvColumns, "astock_底部首板_" + d + ".csv");
-});
-document.getElementById("download-pool2").addEventListener("click", () => {
-  const d = (DATA.vs_last_scan_at || "").slice(0, 10) || "无日期";
-  downloadCSV(DATA.volume_surge_signals, pool2CsvColumns, "astock_地量放量_" + d + ".csv");
-});
+// 每个视图对应一份导出：键是 "板块/视图"。行取表格当前的内容（含排序和筛选）。
+const EXPORTS = {};
+const shownRows = (id) => document.getElementById(id).currentRows || [];
+const cols = (pairs) => pairs.map(([label, value]) => ({ label, value: typeof value === "string" ? (r => r[value]) : value }));
+function addExport(key, tableId, columns, name, date) {
+  EXPORTS[key] = () => downloadCSV(shownRows(tableId), columns, "astock_" + name + "_" + (date || "无日期") + ".csv");
+}
+addExport("pool1/buy", "buy-table", pool1CsvColumns, "底部首板_重点关注", scanDate);
+addExport("pool1/new", "new-table", pool1CsvColumns, "底部首板_本次新增", scanDate);
+addExport("pool1/all", "all-table", pool1CsvColumns, "底部首板_完整记录", scanDate);
+addExport("pool1/board", "board-table", cols([["板块", "board"], ["涨跌幅(%)", "pct_chg"], ["关注分组", "group"], ["领涨股", "leader_name"]]), "板块热门度", scanDate);
+addExport("pool2/list", "vs-table", pool2CsvColumns, "地量放量", (DATA.vs_last_scan_at || "").slice(0, 10));
 
 // ---------------------------------------------------------------------------
 // 股票池三：题材短线。三块：情绪（闸门）→ 题材热度 → 当日涨停个股榜。
@@ -1089,7 +1154,7 @@ document.getElementById("download-pool2").addEventListener("click", () => {
   document.getElementById("theme-meta").textContent =
     "最新交易日：" + T.latest_date + "　·　最后采集：" + (T.last_scan_at || "无") +
     "　·　涨停池只能回溯约两周，历史靠每天采集累积（目前共 " + T.sentiment.length + " 个交易日）。已排除ST和北交所，" +
-    "不套用前两个池子的净资产/市值营收筛选。所有阈值都是研报/经验转述的起点值，未经回测。";
+    "不套用前两个池子的净资产/市值营收筛选。阶段和警示的阈值是研报/经验转述的起点值，没有单独回测过。";
 
   // 情绪卡片 + 警示
   const last = T.sentiment[T.sentiment.length - 1];
@@ -1148,7 +1213,7 @@ document.getElementById("download-pool2").addEventListener("click", () => {
     "阶段：萌芽（今日1~2家）→ 发酵（" + T.cfg.ferment_min + "~" + (T.cfg.climax_min - 1) + "家）→ 高潮（" + T.cfg.climax_min +
     "家以上）；题材内炸板率超过 " + (T.cfg.diverge_break_rate * 100).toFixed(0) + "% 为分歧；近" + T.cfg.fade_lookback +
     "日出现过规模、今天回落到发酵线以下或只剩峰值一半为退潮。行业口径是东财给每只股票标的行业（名称被接口截断到4个字），" +
-    "不是概念题材（概念留到后续阶段）。";
+    "不是概念题材（概念题材在旁边那一页）。";
   renderTable(document.getElementById("theme-table"), T.themes, [
     { key: "industry", label: "行业" },
     { label: "阶段", render: r => stageBadge(r.stage), sort: r => config_stage_order(r.stage) },
@@ -1167,7 +1232,7 @@ document.getElementById("download-pool2").addEventListener("click", () => {
   document.getElementById("theme-stock-meta").textContent =
     "综合分（初版，0~100）= " + Object.entries(T.cfg.weights).map(([k, v]) => k + v).join(" / ") +
     " 加权，各项子分 0~10，再减去风险扣分；鼠标悬停在分数上看明细；拿不到的子项（没有历史行情、龙虎榜没发布）不计入、权重重新归一。" +
-    "量比 = 当天成交量 / 前5个交易日平均成交量。风险 = 近30天公告标题关键词（立案/退市风险/减持/监管函问询/严重异动/诉讼冻结）+ 未来30天解禁 + 每股净资产≤1元；按标题匹配会有误报漏报，悬停看标题、点开原文核对。回测显示综合分挑不出赚钱的股票（见页面下方「历史回测与权重校准」），只能当信息汇总看，不是买入依据，也不是上涨概率。主题材 = 涨停原因里今天涨停家数最多的那个（不足2只时退回行业，名称后标“行业”），题材阶段/家数/身位都按它算。封单占比 = 封板资金 / 流通市值。" +
+    "量比 = 当天成交量 / 前5个交易日平均成交量。风险 = 近30天公告标题关键词（立案/退市风险/减持/监管函问询/严重异动/诉讼冻结）+ 未来30天解禁 + 每股净资产≤1元；按标题匹配会有误报漏报，悬停看标题、点开原文核对。回测显示综合分挑不出赚钱的股票（见「历史回测」板块），只能当信息汇总看，不是买入依据，也不是上涨概率。主题材 = 涨停原因里今天涨停家数最多的那个（不足2只时退回行业，名称后标“行业”），题材阶段/家数/身位都按它算。封单占比 = 封板资金 / 流通市值。" +
     "股性 = 近250日（不含今天）涨停次数、涨停次日平均涨幅/上涨率、涨停次日继续涨停的比例（样本少时只是参考）；" +
     "位置 = 收盘价在近一年的分位（越低越是低位）、近10日涨幅、偏离20日线、距一年高点、5/10/20日均线多头。" +
     "龙虎榜 = 当天龙虎榜净买额，悬停看上榜原因和席位；机构净买只统计买卖前五席位里的“机构专用”；" +
@@ -1256,9 +1321,18 @@ document.getElementById("download-pool2").addEventListener("click", () => {
     { label: "风险扣分", value: r => r.penalty },
     { label: "风险项", value: r => r.risks == null ? "未查" : r.risks.map(f => f.type + "：" + f.title).join("；") },
   ];
-  document.getElementById("download-pool3").addEventListener("click", () => {
-    downloadCSV(T.stocks, csvCols, "astock_题材短线_" + T.latest_date + ".csv");
-  });
+  addExport("theme/stocks", "theme-stock-table", csvCols, "题材短线_个股榜", T.latest_date);
+  const heatCols = (first, key) => cols([
+    [first, key], ["阶段", "stage"], ["今日涨停", "zt_count"], ["较昨日", "delta"],
+    ["近" + T.cfg.fade_lookback + "日涨停", r => r.history.join(" / ")], ["最高连板", "max_board"],
+    ["涨停股成交额(亿)", "amount_yi"], ["题材龙头", "leader"]]);
+  addExport("theme/concept", "concept-table", heatCols("题材", "tag"), "题材短线_概念题材", T.latest_date);
+  addExport("theme/industry", "theme-table",
+    heatCols("行业", "industry").concat(cols([["炸板", "zb_count"], ["炸板率", "break_rate"]])), "题材短线_行业热度", T.latest_date);
+  addExport("theme/sentiment", "sentiment-table", cols([
+    ["日期", "date"], ["阶段", "stage"], ["涨停", "zt_count"], ["跌停", "dt_count"], ["炸板率", "break_rate"],
+    ["最高连板", "max_board"], ["昨日涨停今日均涨(%)", "prev_avg_pct"], ["昨日连板今日均涨(%)", "prev_lb_avg_pct"],
+    ["上证(%)", "sh_pct"], ["创业板指(%)", "cyb_pct"], ["警示", r => r.warnings.join("；")]]), "题材短线_市场情绪", T.latest_date);
 })();
 
 // ---------------------------------------------------------------------------
@@ -1298,7 +1372,7 @@ document.getElementById("download-pool2").addEventListener("click", () => {
     (cal.recommend_new ? "按训练段定的新权重在检验段有改善。" : "换权重也没有明显改善。");
   document.getElementById("theme-bt-note").textContent =
     "⚠️ 历史回测：综合分最高的20%，次日开盘买入、T+2 卖出平均 " + sign(curTest.top.mean2) + "%（检验段 " +
-    cal.test_range.join(" ~ ") + "）。分高不代表能赚钱，详见页面下方「历史回测与权重校准」。";
+    cal.test_range.join(" ~ ") + "）。分高不代表能赚钱，详见「历史回测」板块。";
   const factorRows = Object.entries(cal.factors).map(([name, f]) => {
     const all = f.all;
     const verdict = all.ic == null ? "样本不足"
@@ -1331,6 +1405,22 @@ document.getElementById("download-pool2").addEventListener("click", () => {
     { label: "前20%：T+5均值", render: r => pct(r.t.top.mean5), sort: r => r.t.top.mean5 },
   ]);
 
+  const day = B.range[1];
+  addExport("backtest/factor", "bt-factor-table", cols([
+    ["因子", "name"], ["结论", "verdict"], ["全期IC", r => r.all.ic], ["全期t", r => r.all.t],
+    ["训练段IC", r => r.train.ic], ["检验段IC", r => r.test.ic], ["全期IC_T+5", r => r.all5.ic],
+    ["对次日收盘溢价IC", r => r.next.ic], ["现行权重", "cur"], ["按训练段IC的权重", "neu"]]), "回测_因子", day);
+  addExport("backtest/weight", "bt-weight-table", cols([
+    ["方案", "name"], ["检验段IC", r => r.t.ic2.ic], ["t", r => r.t.ic2.t], ["前20%_T+2均值(%)", r => r.t.top.mean2],
+    ["前20%胜率", r => r.t.top.win2], ["后20%_T+2均值(%)", r => r.t.bottom.mean2], ["全部_T+2均值(%)", r => r.t.all.mean2],
+    ["前20%_T+5均值(%)", r => r.t.top.mean5]]), "回测_权重方案", day);
+  // 分组统计一次导出所有维度，不只是下拉框里选中的那个
+  EXPORTS["backtest/bucket"] = () => downloadCSV(
+    Object.entries(B.buckets).flatMap(([name, rows]) => rows.map(r => Object.assign({ dim: name }, r))),
+    cols([["维度", "dim"], ["分组", "bucket"], ["样本", "n"], ["次日能买到", "fill_rate"], ["次日收盘溢价(%)", "next_close"],
+      ["T+2均值(%)", "mean2"], ["T+2中位(%)", "median2"], ["T+2胜率", "win2"], ["T+2盈亏比", "pl2"], ["T+2最差5%", "p5_2"],
+      ["T+5均值(%)", "mean5"], ["T+5胜率", "win5"]]), "astock_回测_分组统计_" + day + ".csv");
+
   const dim = document.getElementById("bt-dim");
   Object.keys(B.buckets).forEach(k => dim.appendChild(el("option", { value: k }, [document.createTextNode(k)])));
   const showDim = () => renderTable(document.getElementById("bt-bucket-table"), B.buckets[dim.value], [
@@ -1350,6 +1440,79 @@ document.getElementById("download-pool2").addEventListener("click", () => {
   showDim();
   document.getElementById("bt-limits").textContent = "这份回测做不到的：" + B.limitations.map((s, i) => (i + 1) + ". " + s).join(" ");
 })();
+
+// ---------------------------------------------------------------------------
+// 首页卡片 + 分板块切换。地址栏的 #板块/视图 决定显示什么，浏览器后退键可用，链接可以直接发给别人。
+// ---------------------------------------------------------------------------
+(function renderHome() {
+  const T = DATA.theme, B = DATA.backtest;
+  const vs = DATA.volume_surge_signals;
+  const vsDay = vs.reduce((m, r) => (r.trigger_date || "") > m ? r.trigger_date : m, "");
+  const last = T && T.sentiment && T.sentiment.length ? T.sentiment[T.sentiment.length - 1] : null;
+  const sign = v => (v >= 0 ? "+" : "") + v.toFixed(2) + "%";
+  const hot = T && T.concepts ? T.concepts.slice(0, 3).map(c => c.tag + " " + c.zt_count).join("、") : "";
+  const cards = [
+    { page: "pool1", title: "🎯 底部首板", desc: "30 个交易日内第一次涨停、位置不高的股票，等回调 3%~7%。",
+      nums: [["买点区间", buySignals.length + " 只"], ["本次新增", newSignals.length + " 只"], ["累计信号", DATA.signals.length + " 条"]],
+      foot: "扫描于 " + (DATA.last_scan_at || "无") },
+    { page: "pool2", title: "🔍 放量突破", desc: "长期地量之后，第一天明显放量的股票。",
+      nums: [["最新触发日新增", vs.filter(r => r.trigger_date === vsDay).length + " 只"], ["名单总数", vs.length + " 只"]],
+      foot: "扫描于 " + (DATA.vs_last_scan_at || "无") },
+    { page: "theme", title: "🔥 题材短线", desc: "当天涨停股的题材、身位、封板和资金情况。" + (hot ? "热门题材：" + hot + "。" : ""),
+      nums: last ? [["情绪阶段", last.stage], ["涨停", last.zt_count + " 家"], ["最高连板", last.max_board + " 板"]] : [],
+      foot: last ? "交易日 " + T.latest_date : "还没有数据" },
+    { page: "backtest", title: "🧪 历史回测",
+      desc: "题材短线这套打分，过去一年到底有没有用。" +
+        (B && B.calibration.candidates["现行权重"].test.top.mean2 <= 0 ? "目前结论：分数高的股票也没赚到钱。" : ""),
+      nums: B ? [["次日开盘买 T+2 平均", sign(B.overall.mean2)], ["胜率", (B.overall.win2 * 100).toFixed(0) + "%"]] : [],
+      foot: B ? B.range[0] + " ~ " + B.range[1] : "还没跑过回测" },
+  ];
+  const box = document.getElementById("home-cards");
+  cards.forEach(c => {
+    box.appendChild(el("a", { class: "card", href: "#" + c.page }, [
+      text("div", c.title, { class: "title" }),
+      text("div", c.desc, { class: "desc" }),
+      el("div", { class: "nums" }, c.nums.map(([label, value]) => el("div", { class: "num" }, [
+        text("div", label, { class: "label" }), text("div", value, { class: "value" })]))),
+      el("div", { class: "foot" }, [text("span", c.foot), text("span", "查看完整内容 →", { class: "go" })]),
+    ]));
+  });
+})();
+
+const PAGES = Array.from(document.querySelectorAll(".page"));
+const viewsOf = page => Array.from(page.querySelectorAll(".view"));
+let shownPage = null;
+function route() {
+  const [pageName, viewName] = location.hash.slice(1).split("/");
+  const page = PAGES.find(p => p.dataset.page === pageName) || PAGES[0];
+  PAGES.forEach(p => { p.hidden = p !== page; });
+  document.querySelectorAll("#nav a").forEach(a => a.classList.toggle("active", a.dataset.page === page.dataset.page));
+  // 窄屏上导航要横向滚动：把当前板块滚到看得见的位置
+  const nav = document.getElementById("nav"), current = nav.querySelector("a.active");
+  nav.scrollLeft = current.offsetLeft - (nav.clientWidth - current.offsetWidth) / 2;
+  const views = viewsOf(page);
+  const view = views.find(v => v.dataset.view === viewName) || views[0];
+  views.forEach(v => { v.hidden = v !== view; });
+  const bar = page.querySelector(".subbar");
+  if (bar) {
+    bar.innerHTML = "";
+    if (views.length > 1) views.forEach(v => {
+      const tab = text("button", v.dataset.label, { class: "subtab" + (v === view ? " active" : "") });
+      tab.addEventListener("click", () => { location.hash = page.dataset.page + "/" + v.dataset.view; });
+      bar.appendChild(tab);
+    });
+    const exporter = EXPORTS[page.dataset.page + "/" + view.dataset.view];
+    if (exporter) {
+      const btn = text("button", "📥 下载「" + view.dataset.label + "」CSV", { class: "btn" });
+      btn.addEventListener("click", exporter);
+      bar.appendChild(btn);
+    }
+  }
+  if (shownPage !== page) window.scrollTo(0, 0);
+  shownPage = page;
+}
+window.addEventListener("hashchange", () => { closeChart(); route(); });
+route();
 </script>
 </body>
 </html>
