@@ -1131,7 +1131,7 @@ document.getElementById("download-pool2").addEventListener("click", () => {
   document.getElementById("theme-stock-meta").textContent =
     "综合分（初版，0~100）= " + Object.entries(T.cfg.weights).map(([k, v]) => k + v).join(" / ") +
     " 加权，各项子分 0~10；鼠标悬停在分数上看明细；拿不到的子项（没有历史行情、龙虎榜没发布）不计入、权重重新归一。" +
-    "还没有量比/风险项（后续阶段加），权重未经回测，只用来排序参考，不是上涨概率。封单占比 = 封板资金 / 流通市值。" +
+    "量比 = 当天成交量 / 前5个交易日平均成交量。权重未经回测，只用来排序参考，不是上涨概率。封单占比 = 封板资金 / 流通市值。" +
     "股性 = 近250日（不含今天）涨停次数、涨停次日平均涨幅/上涨率、涨停次日继续涨停的比例（样本少时只是参考）；" +
     "位置 = 收盘价在近一年的分位（越低越是低位）、近10日涨幅、偏离20日线、距一年高点、5/10/20日均线多头。" +
     "龙虎榜 = 当天龙虎榜净买额，悬停看上榜原因和席位；机构净买只统计买卖前五席位里的“机构专用”；" +
@@ -1164,6 +1164,7 @@ document.getElementById("download-pool2").addEventListener("click", () => {
     { label: "炸板次数", key: "break_count" },
     { label: "封单占比", render: r => r.seal_ratio == null ? "" : r.seal_ratio.toFixed(2) + "%", sort: r => r.seal_ratio },
     { label: "换手率", render: r => r.turnover_rate == null ? "" : r.turnover_rate.toFixed(2) + "%", sort: r => r.turnover_rate },
+    { label: "量比", render: r => r.vol_ratio == null ? "－" : r.vol_ratio.toFixed(2), sort: r => r.vol_ratio },
     { label: "成交额", render: r => r.amount_yi == null ? "" : r.amount_yi.toFixed(2) + "亿", sort: r => r.amount_yi },
     { label: "流通市值", render: r => r.float_cap_yi == null ? "" : r.float_cap_yi.toFixed(1) + "亿", sort: r => r.float_cap_yi },
     // —— 股性（近250日，不含今天）——
@@ -1190,7 +1191,7 @@ document.getElementById("download-pool2").addEventListener("click", () => {
     { label: "题材内身位", value: r => r.rank_in_theme }, { label: "连板数", value: r => r.board_count },
     { label: "首次封板", value: r => fmtTime(r.first_seal) }, { label: "炸板次数", value: r => r.break_count },
     { label: "封单占比(%)", value: r => r.seal_ratio }, { label: "换手率(%)", value: r => r.turnover_rate },
-    { label: "成交额(亿)", value: r => r.amount_yi }, { label: "流通市值(亿)", value: r => r.float_cap_yi },
+    { label: "量比", value: r => r.vol_ratio }, { label: "成交额(亿)", value: r => r.amount_yi }, { label: "流通市值(亿)", value: r => r.float_cap_yi },
     { label: "涨跌幅(%)", value: r => r.pct_chg }, { label: "交易日", value: r => r.trigger_date },
     { label: "近250日涨停次数", value: r => r.character && r.character.n_limit_up },
     { label: "涨停次日平均涨幅(%)", value: r => r.character && r.character.next_avg },

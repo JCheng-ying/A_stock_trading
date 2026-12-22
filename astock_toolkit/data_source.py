@@ -222,6 +222,29 @@ def get_theme_pools(date: str) -> dict | None:
             "prev": pull(ak.stock_zt_pool_previous_em)}
 
 
+def get_vol_ratio_map_via_tencent(codes: list[str], date: str, batch_size: int = 80) -> dict[str, float]:
+    """批量查量比（腾讯实时行情下标49）。只收行情时间戳日期正好等于 date（YYYY-MM-DD）的，
+    否则那是别的交易日的量比，不能张冠李戴。
+    """
+    result: dict[str, float] = {}
+    for i in range(0, len(codes), batch_size):
+        batch = codes[i: i + batch_size]
+        try:
+            url = "https://qt.gtimg.cn/q=" + ",".join(to_market_prefixed_symbol(c) for c in batch)
+            text = _retry(lambda: requests.get(url)).content.decode("gbk", errors="ignore")
+            for line in text.split(";"):
+                parts = line.split("~")
+                if len(parts) < 50 or parts[30][:8] != date.replace("-", ""):
+                    continue
+                try:
+                    result[parts[2]] = float(parts[49])
+                except ValueError:
+                    continue
+        except Exception as e:  # noqa: BLE001
+            _record_error(e, f"get_vol_ratio_map_via_tencent(batch starting {batch[0]})")
+    return result
+
+
 def get_lhb_board(start: str, end: str) -> list[dict]:
     """龙虎榜榜单（东方财富），start/end 格式 YYYYMMDD，一次取一段日期。同一只股票同一天
     可能因多个上榜原因占多行（金额是当天合计、各行相同），这里合并成一行，原因用 | 连接。

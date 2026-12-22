@@ -321,13 +321,39 @@ def _lhb_score(lhb: dict | None, lhb_ready: bool) -> float | None:
     return max(0.0, min(10.0, base))
 
 
+def _volume_ratio(rows: list[dict], today: str) -> float | None:
+    """量比（日线口径）= 当天成交量 / 此前5个交易日平均成交量。本地日K还没有当天那根就返回 None。"""
+    rows = [r for r in rows if r["date"] <= today]
+    if len(rows) < 6 or rows[-1]["date"] != today or not rows[-1].get("volume"):
+        return None
+    prev = [r["volume"] for r in rows[-6:-1] if r.get("volume")]
+    return round(rows[-1]["volume"] / (sum(prev) / len(prev)), 2) if len(prev) == 5 else None
+
+
+def _volume_ratio_score(vr: float | None, sealed_early: bool) -> float | None:
+    """量比分(0~10)：1.5~3 倍最好（资料："量比>1.5 说明资金抢筹"），超过3~5倍要警惕过度换手和
+    分歧；缩量(<0.8)本身偏弱，但"早盘封死且没炸过板"的缩量涨停封得更牢（资料原话），给7分。
+    """
+    if vr is None:
+        return None
+    if vr < 0.8:
+        return 7.0 if sealed_early else 4.0
+    if vr < 1.2:
+        return 5.0
+    if vr < 1.5:
+        return 8.0
+    if vr <= 3:
+        return 10.0
+    return 6.0 if vr <= 5 else 3.0
+
+
 def build_stock_view(zt_rows: list[dict], theme_view: list[dict], today: str,
                      hist_of=None, lhb_rows: list[dict] | None = None, lhb_ready: bool = False) -> list[dict]:
     """今日涨停个股榜。每只给：题材及阶段、题材内身位、封单占流通市值%、各项子分和综合分。
     综合分 = 各子分(0~10)按 config.THEME_SCORE_WEIGHTS 加权，换算成0~100；拿不到的子项
     （没有历史行情→股性/位置，龙虎榜还没发布）不参与计分，剩下的权重重新归一。
     hist_of(code)->日K行列表（用来算股性/位置）；lhb_rows 是 db.list_lhb 的结果。
-    还缺量比/风险项，也没回测过，只用来排序参考。
+    还缺风险项，也没回测过，只用来排序参考。
     """
     stage_of = {t["industry"]: t["stage"] for t in theme_view}
     count_of = {t["industry"]: t["zt_count"] for t in theme_view}
@@ -359,9 +385,13 @@ def build_stock_view(zt_rows: list[dict], theme_view: list[dict], today: str,
             "换手": _turnover_score(r.get("turnover_rate")),
             "流动性": _liquidity_score(amount_yi),
         }
-        ch = stock_character_and_position(hist_of(r["code"]), r["code"], today, r.get("price")) if hist_of else None
+        hist = hist_of(r["code"]) if hist_of else []
+        ch = stock_character_and_position(hist, r["code"], today, r.get("price")) if hist_of else None
+        vr = _volume_ratio(hist, today) or r.get("vol_ratio")
+        sealed_early = not r.get("break_count") and (r.get("first_seal") or "999999") <= "093000"
         lhb = lhb_of.get(r["code"])
-        extra = {"股性": _character_score(ch), "位置": _position_score(ch), "龙虎榜": _lhb_score(lhb, lhb_ready)}
+        extra = {"股性": _character_score(ch), "位置": _position_score(ch), "龙虎榜": _lhb_score(lhb, lhb_ready),
+                 "量比": _volume_ratio_score(vr, sealed_early)}
         sub.update({k: v for k, v in extra.items() if v is not None})
         used = {k: w[k] for k in sub if k in w}
         score = sum(sub[k] * used[k] for k in used) / (sum(used.values()) * 10) * 100
@@ -373,7 +403,7 @@ def build_stock_view(zt_rows: list[dict], theme_view: list[dict], today: str,
             "turnover_rate": r["turnover_rate"], "amount_yi": round(amount_yi, 2) if amount_yi is not None else None,
             "float_cap_yi": round(r["float_cap"] / 1e8, 1) if r.get("float_cap") else None,
             "pct_chg": r["pct_chg"], "score": round(score, 1), "sub_scores": sub, "trigger_date": today,
-            "character": ch, "lhb_ready": lhb_ready,
+            "character": ch, "lhb_ready": lhb_ready, "vol_ratio": vr,
             "lhb": None if lhb is None else {
                 "net_buy_yi": round((lhb["net_buy"] or 0) / 1e8, 3), "net_ratio": lhb["net_ratio"],
                 "reasons": lhb["reasons"], "interp": lhb["interp"], "seats_fetched": bool(lhb["seats_fetched"]),

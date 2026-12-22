@@ -121,7 +121,12 @@ def main():
         sent.update(index_ctx.get(iso, {}))
         if amount_today and amount_today[0] == iso:
             sent["market_amount_yi"] = amount_today[1]
-        db.save_theme_day(iso, ts.zt_rows_from_df(pools["zt"]),
+        zt_rows = ts.zt_rows_from_df(pools["zt"])
+        if iso == latest_date:
+            vr = ds.get_vol_ratio_map_via_tencent([r["code"] for r in zt_rows], iso)
+            for r in zt_rows:
+                r["vol_ratio"] = vr.get(r["code"])
+        db.save_theme_day(iso, zt_rows,
                           ts.zb_rows_from_df(pools["zb"]) if pools["zb"] is not None else [], sent)
         stored += 1
         miss = [n for n, k in (("炸板池", "zb"), ("跌停池", "dt"), ("昨日涨停池", "prev")) if pools[k] is None]

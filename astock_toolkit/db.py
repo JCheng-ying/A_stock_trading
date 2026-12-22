@@ -80,6 +80,7 @@ CREATE TABLE IF NOT EXISTS zt_daily (          -- 每日涨停池（已排除ST/
     turnover_rate REAL, float_cap REAL, total_cap REAL,
     amount REAL,              -- 成交额（元）
     pct_chg REAL, price REAL,
+    vol_ratio REAL,           -- 量比（腾讯行情，仅采集时正好是当天才有；历史行情够新时用不到它）
     PRIMARY KEY (date, code)
 );
 CREATE TABLE IF NOT EXISTS zb_daily (          -- 每日炸板池
@@ -177,6 +178,10 @@ def _migrate(conn):
             conn.execute(f"ALTER TABLE watchlist ADD COLUMN {col} {coltype}")
     for old_table in ("holdings", "journal"):
         conn.execute(f"DROP TABLE IF EXISTS {old_table}")
+
+    zt_cols = {row[1] for row in conn.execute("PRAGMA table_info(zt_daily)")}
+    if zt_cols and "vol_ratio" not in zt_cols:
+        conn.execute("ALTER TABLE zt_daily ADD COLUMN vol_ratio REAL")
 
     bvc_cols = {row[1] for row in conn.execute("PRAGMA table_info(book_value_cache)")}
     for col, coltype in (("h1_revenue", "REAL"), ("h1_revenue_period", "TEXT"), ("extra_json", "TEXT")):
@@ -448,7 +453,7 @@ def set_setting(key, value):
 # ---------------------------------------------------------------------------
 _ZT_COLS = ("date", "code", "name", "industry", "board_count", "first_seal", "last_seal",
             "break_count", "seal_amount", "turnover_rate", "float_cap", "total_cap",
-            "amount", "pct_chg", "price")
+            "amount", "pct_chg", "price", "vol_ratio")
 _ZB_COLS = ("date", "code", "name", "industry", "break_count", "first_seal",
             "turnover_rate", "amount", "pct_chg")
 _SENT_COLS = ("date", "zt_count", "zb_count", "dt_count", "prev_count", "prev_avg_pct",
