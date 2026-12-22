@@ -112,6 +112,19 @@ def get_all_codes() -> pd.DataFrame:
         return df[["code", "name"]]
     except Exception as e:  # noqa: BLE001
         _record_error(e, "get_all_codes")
+    # 上面那个接口要同时访问沪、深、北三个交易所，任何一个超时就整体失败（2026-12-21 就因为
+    # 北交所网站超时，股票池二整个没跑）。北交所本来就不在选股范围里，退一步只取沪深两家。
+    try:
+        parts = [_retry(lambda: ak.stock_info_sh_name_code(symbol=sym))[["证券代码", "证券简称"]]
+                 .rename(columns={"证券代码": "code", "证券简称": "name"}) for sym in ("主板A股", "科创板")]
+        sz = _retry(lambda: ak.stock_info_sz_name_code(symbol="A股列表"))[["A股代码", "A股简称"]]
+        parts.append(sz.rename(columns={"A股代码": "code", "A股简称": "name"}))
+        df = pd.concat(parts, ignore_index=True)
+        df["code"] = df["code"].astype(str).str.zfill(6)
+        df["name"] = df["name"].astype(str).str.replace(" ", "")
+        return df.drop_duplicates(subset="code").reset_index(drop=True)
+    except Exception as e:  # noqa: BLE001
+        _record_error(e, "get_all_codes(沪深兜底)")
         return pd.DataFrame(columns=["code", "name"])
 
 

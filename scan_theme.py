@@ -88,8 +88,11 @@ def main():
     db.init_db()
     t0 = time.time()
     # 按北京时间算"今天"：定时任务在加州早上6点跑，那时北京已经是当天晚上9点，当天盘后数据已出。
-    today = datetime.now(ZoneInfo("Asia/Shanghai")).date()
-    print(f"[{datetime.now():%Y-%m-%d %H:%M:%S}] 题材短线采集：北京时间今天 {today}，回看 {args.days} 个日历日。")
+    # 还没收盘（含盘后数据整理，取15:30）时，今天的涨停池是盘中的半截数据，不能当成当天
+    # 结果存下来——这种情况从昨天开始往回看。
+    now_cn = datetime.now(ZoneInfo("Asia/Shanghai"))
+    today = now_cn.date() if (now_cn.hour, now_cn.minute) >= (15, 30) else now_cn.date() - timedelta(days=1)
+    print(f"[{datetime.now():%Y-%m-%d %H:%M:%S}] 题材短线采集：最近可用的收盘日期上限 {today}，回看 {args.days} 个日历日。")
 
     index_ctx = ds.get_index_context()
     amount_today = ds.get_market_amount_today()
