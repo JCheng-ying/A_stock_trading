@@ -424,17 +424,30 @@ def get_last_cached_date(code):
         return row["d"] if row and row["d"] else None
 
 
+def _insert_history_rows(conn, code, rows):
+    conn.executemany(
+        "INSERT OR REPLACE INTO price_cache "
+        "(code, date, open, high, low, close, volume, turnover_rate, pct_chg) "
+        "VALUES (:code, :date, :open, :high, :low, :close, :volume, :turnover_rate, :pct_chg)",
+        [{**r, "code": code} for r in rows],
+    )
+
+
 def save_history_rows(code, rows):
     """rows: list[dict] with keys date,open,high,low,close,volume,turnover_rate,pct_chg"""
     if not rows:
         return
     with get_conn() as conn:
-        conn.executemany(
-            "INSERT OR REPLACE INTO price_cache "
-            "(code, date, open, high, low, close, volume, turnover_rate, pct_chg) "
-            "VALUES (:code, :date, :open, :high, :low, :close, :volume, :turnover_rate, :pct_chg)",
-            [{**r, "code": code} for r in rows],
-        )
+        _insert_history_rows(conn, code, rows)
+
+
+def replace_history_rows(code, rows):
+    """整只覆盖（同一个事务里先删后插）：除权后前复权价整体变化，旧行不能留着。"""
+    if not rows:
+        return
+    with get_conn() as conn:
+        conn.execute("DELETE FROM price_cache WHERE code=?", (code,))
+        _insert_history_rows(conn, code, rows)
 
 
 # ---------------------------------------------------------------------------

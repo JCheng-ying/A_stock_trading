@@ -22,47 +22,10 @@ app.py 只负责只读展示最近一次扫描的结果。
 
 from __future__ import annotations
 
-from datetime import datetime, timedelta
-
 import pandas as pd
 
 from . import concurrency, config, data_source as ds, db, macd
-
-
-def _get_history_with_cache(code: str, days: int = config.HISTORY_FETCH_DAYS,
-                            end_date: str | None = None) -> pd.DataFrame:
-    """带本地缓存的历史行情获取：已缓存过的股票只增量拉取最新部分。
-    end_date（YYYYMMDD）默认取本机今天；本机不在北京时间时（比如加州）如果要拿"北京时间
-    今天"的K线，需要显式传——否则会比北京时间晚一天、拿不到最新那根。"""
-    last_cached = db.get_last_cached_date(code)
-    end_date = end_date or datetime.now().strftime("%Y%m%d")
-    cached_rows = db.get_cached_history(code) if last_cached else []
-
-    if last_cached and len(cached_rows) >= days:
-        fetch_start = last_cached.replace("-", "")
-    else:
-        fetch_start = (datetime.now() - timedelta(days=int(days * 1.6))).strftime("%Y%m%d")
-
-    new_df = ds.get_daily_history(code, fetch_start, end_date)
-    if not new_df.empty:
-        rows = new_df.dropna(subset=["date"]).to_dict("records")
-        db.save_history_rows(code, rows)
-
-    all_rows = db.get_cached_history(code)
-    if not all_rows:
-        return pd.DataFrame()
-    hist = pd.DataFrame(all_rows).sort_values("date").reset_index(drop=True)
-    # 踩过的坑：增量拉取时，每次新拉的那一小段自己算 pct_chg 会在"衔接处"因为缺
-    # 前一天的参考价而算出 NaN（新浪降级路径是本地 close.pct_change() 算的，第一行
-    # 必然是 NaN），存库时又是按(code,date) upsert，这个 NaN 会覆盖掉衔接那天之前
-    # 已经算对的 pct_chg。后果很隐蔽：detect_bottom_reversal_signal 里"此前N个交易
-    # 日没涨停过"的检查用了 dropna()，衔接那天哪怕真涨停了也会因为 pct_chg 是 NaN
-    # 被直接漏检，导致"二板"被错判成"首板"（实测真实出现过：000635/600830/603978
-    # 三只票就是这么混进观察池的，涨停日期都刚好卡在某次增量拉取的衔接处）。这里
-    # 统一按合并后连续的收盘价序列重新算一遍 pct_chg，不再信任每次抓取时自己算的
-    # 那一段，从根上避免衔接处的 NaN。
-    hist["pct_chg"] = hist["close"].pct_change() * 100
-    return hist.tail(days + 10).reset_index(drop=True)
+from .history_cache import get_history_with_cache as _get_history_with_cache
 
 
 def detect_bottom_reversal_signal(hist: pd.DataFrame, code: str) -> dict | None:
@@ -234,12 +197,19 @@ def _refresh_one_pullback(item: dict) -> dict | None:
     if hist.empty:
         return None
     trigger_date = item["trigger_date"]
-    trigger_price = float(item["trigger_price"])
+    # 存下的 trigger_price/post_high 是扫描当时的复权基准，之后除权过的话跟现在的K线对不上
+    # （会算出假回调），所以优先用缓存里涨停日的收盘价；缓存里没有那天才退回存下的值。
+    on_trigger = hist[hist["date"] == trigger_date]
+    if on_trigger.empty:
+        trigger_price = float(item["trigger_price"])
+        stored_high = float(item["post_high"] or trigger_price)
+    else:
+        trigger_price = stored_high = float(on_trigger["close"].iloc[0])
     post = hist[hist["date"] > trigger_date]
     if post.empty:
         return None
 
-    post_high = max(float(item["post_high"] or trigger_price), float(post["close"].max()))
+    post_high = max(stored_high, float(post["close"].max()))
     latest = post.iloc[-1]
     days_since = len(post)
     pullback_pct = (trigger_price - float(latest["close"])) / trigger_price * 100 if trigger_price else 0.0
