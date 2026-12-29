@@ -804,7 +804,8 @@ _HIST_EM_GIVE_UP_AFTER = 5  # 连续失败这么多次后，本次进程内不�
 
 def get_daily_history(code: str, start_date: str, end_date: str) -> pd.DataFrame:
     """返回统一列：date, open, high, low, close, volume, turnover_rate, pct_chg（升序）。
-    优先东方财富（前复权），失败降级新浪（不复权，同样含换手率）。
+    优先东方财富，失败降级新浪。两边都必须是前复权——写进同一张 price_cache 表，混入不复权
+    数据的话除权日会出现假暴跌。volume 单位统一是"股"（东财原始单位是"手"）。
 
     daily_scan.py 经常在一次运行里对成百上千只股票依次调用这个函数——如果东方财富在
     当前网络下整体不通，没必要每一只都重试再等它失败，连续失败几次后就直接跳过东方财富、
@@ -825,7 +826,7 @@ def get_daily_history(code: str, start_date: str, end_date: str) -> pd.DataFrame
                 "high": df["最高"],
                 "low": df["最低"],
                 "close": df["收盘"],
-                "volume": df["成交量"],
+                "volume": df["成交量"] * 100,
                 "turnover_rate": df["换手率"],
                 "pct_chg": df["涨跌幅"],
             })
@@ -841,7 +842,8 @@ def get_daily_history(code: str, start_date: str, end_date: str) -> pd.DataFrame
 
     try:
         sina_symbol = to_market_prefixed_symbol(code)
-        df = _retry(lambda: ak.stock_zh_a_daily(symbol=sina_symbol, start_date=start_date, end_date=end_date))
+        df = _retry(lambda: ak.stock_zh_a_daily(symbol=sina_symbol, start_date=start_date,
+                                                 end_date=end_date, adjust="qfq"))
         if df is None or df.empty:
             raise ValueError("empty result")
         df = df.sort_values("date").reset_index(drop=True)

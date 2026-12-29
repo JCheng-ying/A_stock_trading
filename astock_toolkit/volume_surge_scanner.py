@@ -23,37 +23,10 @@ volume_surge_pool 里，不会互相干扰。
 from __future__ import annotations
 
 import json
-from datetime import datetime, timedelta
-
 import pandas as pd
 
 from . import concurrency, config, data_source as ds, db
-
-
-def _get_history_with_cache(code: str, days: int = config.HISTORY_FETCH_DAYS) -> pd.DataFrame:
-    """跟 bottom_pattern_scanner._get_history_with_cache 逻辑一样，独立一份避免循环引用。"""
-    last_cached = db.get_last_cached_date(code)
-    end_date = datetime.now().strftime("%Y%m%d")
-    cached_rows = db.get_cached_history(code) if last_cached else []
-
-    if last_cached and len(cached_rows) >= days:
-        fetch_start = last_cached.replace("-", "")
-    else:
-        fetch_start = (datetime.now() - timedelta(days=int(days * 1.6))).strftime("%Y%m%d")
-
-    new_df = ds.get_daily_history(code, fetch_start, end_date)
-    if not new_df.empty:
-        rows = new_df.dropna(subset=["date"]).to_dict("records")
-        db.save_history_rows(code, rows)
-
-    all_rows = db.get_cached_history(code)
-    if not all_rows:
-        return pd.DataFrame()
-    hist = pd.DataFrame(all_rows).sort_values("date").reset_index(drop=True)
-    # 增量拉取衔接处 pct_chg 会是 NaN 的坑，跟 bottom_pattern_scanner._get_history_
-    # with_cache 里那份注释是同一个问题，这里同样按合并后的完整收盘价序列重新算一遍。
-    hist["pct_chg"] = hist["close"].pct_change() * 100
-    return hist.tail(days + 10).reset_index(drop=True)
+from .history_cache import get_history_with_cache as _get_history_with_cache
 
 
 _MARKET_CAP_CACHE_KEY = "market_cap_snapshot_json"
